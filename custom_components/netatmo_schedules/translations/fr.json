@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Plannings Netatmo",
+        "description": "Affiche le contenu de vos plannings de chauffage Netatmo en réutilisant l'intégration Netatmo existante."
+      }
+    },
+    "abort": {
+      "already_configured": "Déjà configuré.",
+      "netatmo_missing": "L'intégration Netatmo doit d'abord être configurée."
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Rafraîchir les plannings",
+      "description": "Demande à l'intégration Netatmo de relire les plannings depuis le cloud (après une modification dans l'appli Netatmo)."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Netatmo Schedules",
+        "description": "Expose the content of your Netatmo heating schedules using the existing Netatmo integration."
+      }
+    },
+    "abort": {
+      "already_configured": "Already configured.",
+      "netatmo_missing": "The Netatmo integration must be configured first."
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh schedules",
+      "description": "Ask the Netatmo integration to reload schedules from the Netatmo cloud (after editing them in the Netatmo app)."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "domain": "netatmo_schedules",
+  "name": "Netatmo Schedules",
+  "codeowners": ["@bouboun59"],
+  "config_flow": true,
+  "dependencies": ["netatmo", "http", "frontend"],
+  "documentation": "https://github.com/bouboun59/ha-netatmo-schedules",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/bouboun59/ha-netatmo-schedules/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
