@@ -265,3 +265,50 @@ test("validation : nom d'une zone ajoutée en double refusé à l'enregistrement
   res.zones[3].name = "nuit";
   assert.ok(L.validateEdit(s.days, res.zones).includes("Zone « nuit » : Une zone « Nuit » existe déjà dans ce planning."));
 });
+
+/* ---------------- v1.0.0 : éditeur ---------------- */
+
+test("décalage du début par pas de 15 min, borné par les voisins", () => {
+  const { days } = setup();
+  const lundi = days.lundi; // 0 Nuit, 390 Confort, 1350 Nuit
+  assert.equal(L.nudgeStart(lundi, 1, 15)[1].start, 405);
+  assert.equal(L.nudgeStart(lundi, 1, -15)[1].start, 375);
+  assert.equal(L.nudgeStart(lundi, 0, 15), lundi, "00:00 fixe");
+  const tight = [{ start: 0, zone: 1 }, { start: 15, zone: 0 }, { start: 30, zone: 1 }];
+  assert.equal(L.nudgeStart(tight, 1, -15), tight);
+  assert.equal(L.nudgeStart(tight, 1, 15), tight);
+  assert.equal(L.nudgeStart([{ start: 0, zone: 1 }, { start: 1425, zone: 0 }], 1, 15).length, 2);
+  // heure hors grille : recalée sur le quart d'heure
+  assert.equal(L.nudgeStart([{ start: 0, zone: 1 }, { start: 397, zone: 0 }], 1, 15)[1].start, 405);
+  assert.equal(L.nudgeStart([{ start: 0, zone: 1 }, { start: 397, zone: 0 }], 1, -15)[1].start, 390);
+});
+
+test("créneaux consécutifs de même zone fusionnés à l'envoi", () => {
+  const s = setup();
+  assert.deepEqual(L.mergeSlots([{ start: 0, zone: 1 }, { start: 60, zone: 1 }, { start: 120, zone: 0 }]), [
+    { start: 0, zone: 1 }, { start: 120, zone: 0 }]);
+  // diviser puis remettre la même zone : rien à envoyer
+  const split = L.splitSlot(s.days.lundi, 1, s.zones);
+  s.days.lundi = L.setSlotZone(split.slots, split.index, 0);
+  assert.equal(L.buildPayload("sid", s.orig, s), null);
+  s.days.lundi = L.setSlotZone(s.days.lundi, 2, 5);
+  assert.equal(L.buildPayload("sid", s.orig, s).days.lundi, "00:00 Nuit, 06:30 Confort, 14:30 Éco, 22:30 Nuit");
+  s.days.lundi = L.setSlotZone(s.days.lundi, 2, 1);
+  assert.equal(L.buildPayload("sid", s.orig, s).days.lundi, "00:00 Nuit, 06:30 Confort, 14:30 Nuit");
+});
+
+test("résumé des modifications pour la confirmation", () => {
+  const s = setup();
+  assert.deepEqual(L.describeChanges(s.orig, s), []);
+  s.zones = L.addZone(s.zones, { name: "Confort++", temperature: 21.5 }).zones;
+  s.zones[0].temperature = 20;
+  s.zones[0].rooms.forEach((r) => (r.temperature = 20));
+  s.zones[1].rooms[1].temperature = 15.5;
+  s.days.mercredi = L.setSlotZone(s.days.mercredi, 1, 6);
+  assert.deepEqual(L.describeChanges(s.orig, s), [
+    "Nouvelle zone « Confort++ » (Personnalisé, 21,5 °C)",
+    "Consigne « Confort » : 19,5 °C → 20 °C",
+    "Consigne « Nuit » : Chambre 15 °C → 15,5 °C",
+    "Mercredi : 00:00 Nuit · 06:30 Confort++ · 22:30 Nuit",
+  ]);
+});

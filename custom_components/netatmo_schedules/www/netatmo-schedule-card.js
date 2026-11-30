@@ -12,7 +12,7 @@
  *   Nuit: "#5b7fd6"
  */
 
-const CARD_VERSION = "0.4.1"; // = VERSION de const.py (URL de la ressource ?v=…)
+const CARD_VERSION = "1.0.0"; // = VERSION de const.py (URL de la ressource ?v=…)
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 const DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MIN_TEMP = 7;
@@ -198,6 +198,18 @@ function setSlotZone(slots, idx, zoneId) {
   return out;
 }
 
+/** Décale le début du créneau idx de delta minutes, sans dépasser ses voisins ; inchangé sinon. */
+function nudgeStart(slots, idx, delta) {
+  if (idx <= 0 || idx >= slots.length) return slots;
+  const lo = slots[idx - 1].start;
+  const hi = idx + 1 < slots.length ? slots[idx + 1].start : 1440;
+  const cur = slots[idx].start;
+  // Recale sur la grille de 15 min si l'heure n'y était pas
+  const target = delta > 0 ? Math.floor(cur / STEP_MIN) * STEP_MIN + delta : Math.ceil(cur / STEP_MIN) * STEP_MIN + delta;
+  if (target <= lo || target >= hi) return slots;
+  return setSlotStart(slots, idx, target);
+}
+
 /** Supprime un créneau (le précédent s'allonge) ; impossible pour celui de 00:00. */
 function deleteSlot(slots, idx) {
   if (idx <= 0 || idx >= slots.length) return slots;
@@ -349,13 +361,20 @@ function validateEdit(days, zones) {
   return errors;
 }
 
-/** Jours modifiés -> {jour: "HH:MM Zone, …"}. */
+/** Fusionne les créneaux consécutifs de même zone (le premier garde son heure). */
+function mergeSlots(slots) {
+  const out = [];
+  for (const s of slots || []) if (!out.length || !sameId(out[out.length - 1].zone, s.zone)) out.push({ start: s.start, zone: s.zone });
+  return out;
+}
+
+/** Jours modifiés -> {jour: "HH:MM Zone, …"} (créneaux consécutifs identiques fusionnés). */
 function changedDays(origDays, days, zones) {
   const out = {};
   for (const d of DAYS) {
-    const a = JSON.stringify((origDays[d] || []).map((s) => [s.start, String(s.zone)]));
-    const b = JSON.stringify((days[d] || []).map((s) => [s.start, String(s.zone)]));
-    if (a !== b) out[d] = dayToText(days[d], zones);
+    const a = JSON.stringify(mergeSlots(origDays[d]).map((s) => [s.start, String(s.zone)]));
+    const b = JSON.stringify(mergeSlots(days[d]).map((s) => [s.start, String(s.zone)]));
+    if (a !== b) out[d] = dayToText(mergeSlots(days[d]), zones);
   }
   return out;
 }
@@ -403,6 +422,36 @@ function buildPayload(scheduleId, orig, edit) {
   return data;
 }
 
+/**
+ * Résumé lisible (français) des modifications, pour la confirmation :
+ * nouvelles zones, consignes modifiées, puis jours modifiés (avec les noms de zone).
+ */
+function describeChanges(orig, edit) {
+  const lines = [];
+  const zoneName = (id) => (edit.zones.find((z) => sameId(z.id, id)) || { name: String(id) }).name;
+  const deg = (t) => `${String(Number(t)).replace(".", ",")} °C`;
+  for (const z of edit.zones.filter((x) => x.isNew)) {
+    const type = (NEW_ZONE_TYPES.find((t) => t.key === z.type) || {}).label || z.type;
+    lines.push(`Nouvelle zone « ${z.name} » (${type}, ${deg(z.temperature)})`);
+  }
+  for (const c of changedZones(orig.zones, edit.zones)) {
+    const o = orig.zones.find((x) => sameId(x.id, c.zone));
+    if (c.temperature !== undefined) {
+      lines.push(`Consigne « ${zoneName(c.zone)} » : ${deg(o.temperature)} → ${deg(c.temperature)}`);
+    } else {
+      const parts = Object.entries(c.rooms).map(([rid, t]) => {
+        const r = o.rooms.find((x) => sameId(x.id, rid));
+        return `${r ? r.name : rid} ${r ? deg(r.temperature) + " → " : ""}${deg(t)}`;
+      });
+      lines.push(`Consigne « ${zoneName(c.zone)} » : ${parts.join(", ")}`);
+    }
+  }
+  for (const d of Object.keys(changedDays(orig.days, edit.days, edit.zones))) {
+    lines.push(`${cap(d)} : ${mergeSlots(edit.days[d]).map((s) => `${fmtMin(s.start)} ${zoneName(s.zone)}`).join(" · ")}`);
+  }
+  return lines;
+}
+
 const EditorLogic = {
   CARD_VERSION,
   DAYS,
@@ -434,6 +483,9 @@ const EditorLogic = {
   addZone,
   removeZone,
   newZonesPayload,
+  nudgeStart,
+  describeChanges,
+  mergeSlots,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = EditorLogic;
 
@@ -453,6 +505,22 @@ class NetatmoScheduleCard extends BaseElement {
   }
 
   connectedCallback() {
+    // Échap : ferme le panneau du créneau, puis le formulaire de zone, puis la confirmation
+    if (!this._onKey) {
+      this._onKey = (ev) => {
+        const ed = this._edit;
+        if (ev.key !== "Escape" || !ed) return;
+        if (ed.confirm || ed.confirmCancel) {
+          ed.confirm = false;
+          ed.confirmCancel = false;
+        } else if (ed.adding) ed.adding = null;
+        else if (ed.sel) ed.sel = null;
+        else return;
+        ev.stopPropagation();
+        this._refresh();
+      };
+      this.addEventListener("keydown", this._onKey);
+    }
     // Rafraîchit le repère « maintenant » chaque minute (pas pendant l'édition)
     this._timer = setInterval(() => {
       if (!this._hass || this._edit) return;
@@ -467,11 +535,53 @@ class NetatmoScheduleCard extends BaseElement {
   }
 
   static getStubConfig() {
-    return {};
+    return { editable: true, show_activate: true };
+  }
+
+  // Éditeur de configuration graphique (ajout de la carte depuis le tableau de bord)
+  static getConfigForm() {
+    const labels = {
+      entity: "Planning (vide : tous les plannings, en onglets)",
+      title: "Titre",
+      editable: "Autoriser la modification (crayon)",
+      show_activate: "Bouton « Activer ce planning »",
+      color_mode: "Couleurs",
+    };
+    return {
+      schema: [
+        { name: "entity", selector: { entity: { domain: "sensor", integration: "netatmo_schedules" } } },
+        { name: "title", selector: { text: {} } },
+        {
+          name: "",
+          type: "grid",
+          schema: [
+            { name: "editable", selector: { boolean: {} } },
+            { name: "show_activate", selector: { boolean: {} } },
+          ],
+        },
+        {
+          name: "color_mode",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                { value: "temperature", label: "Selon la consigne (dégradé)" },
+                { value: "zone", label: "Selon le type de zone" },
+              ],
+            },
+          },
+        },
+      ],
+      computeLabel: (schema) => labels[schema.name],
+    };
   }
 
   getCardSize() {
-    return this._edit ? 12 : 6;
+    return this._edit ? 14 : 6;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
   }
 
   set hass(hass) {
@@ -545,16 +655,38 @@ class NetatmoScheduleCard extends BaseElement {
       sel: null, // {day, idx}
       copyTargets: [],
       adding: null, // {name, type, temperature, error} : formulaire « Ajouter une zone »
+      history: [], // états précédents {days, zones} pour « Annuler la dernière modification »
       errors: [],
       confirm: false,
+      confirmCancel: false,
       saving: false,
     };
     this._flash = null;
     this._refresh();
   }
 
-  _cancelEdit() {
+  _cancelEdit(force = false) {
+    const e = this._edit;
+    // Modifications en cours : on demande confirmation avant de tout abandonner
+    if (!force && e && this._payload()) {
+      e.confirm = false;
+      e.confirmCancel = true;
+      return this._refresh();
+    }
     this._edit = null;
+    this._refresh();
+  }
+
+  _undo() {
+    const e = this._edit;
+    const prev = e && e.history.pop();
+    if (!prev) return;
+    e.days = prev.days;
+    e.zones = prev.zones;
+    e.confirm = false;
+    e.confirmCancel = false;
+    e.errors = [];
+    if (e.sel && !daySegments(e.days[e.sel.day] || [])[e.sel.idx]) e.sel = null;
     this._refresh();
   }
 
@@ -601,9 +733,14 @@ class NetatmoScheduleCard extends BaseElement {
   }
 
   _touch() {
-    // Toute modification annule une demande de confirmation en cours et les anciennes erreurs
-    this._edit.confirm = false;
-    this._edit.errors = [];
+    // Appelé juste avant chaque modification : mémorise l'état (pour « Annuler »), puis
+    // annule une demande de confirmation en cours et les anciennes erreurs
+    const e = this._edit;
+    e.history.push(clone({ days: e.days, zones: e.zones }));
+    if (e.history.length > 50) e.history.shift();
+    e.confirm = false;
+    e.confirmCancel = false;
+    e.errors = [];
   }
 
   /* ---------------- rendu ---------------- */
@@ -640,14 +777,21 @@ class NetatmoScheduleCard extends BaseElement {
         : "";
 
     const canEdit = this._config.editable !== false && !ed;
-    const header =
-      this._config.title || canEdit || ed
-        ? `<div class="head">
-             <div class="title">${ed ? `Modifier « ${esc(ed.name)} »` : esc(this._config.title || "")}</div>
-             ${this._flash ? `<span class="flash"><ha-icon icon="mdi:check"></ha-icon>${esc(this._flash)}</span>` : ""}
-             ${canEdit ? `<button class="icon-btn edit" title="Modifier ce planning" aria-label="Modifier ce planning"><ha-icon icon="mdi:pencil"></ha-icon></button>` : ""}
-           </div>`
-        : "";
+    const header = ed
+      ? `<div class="head edit-head">
+           <span class="mode-ico"><ha-icon icon="mdi:calendar-edit"></ha-icon></span>
+           <div class="title"><small>Modification du planning</small>${esc(ed.name)}</div>
+           <button class="icon-btn undo" ${ed.history.length && !ed.saving ? "" : "disabled"} title="Annuler la dernière modification"
+             aria-label="Annuler la dernière modification"><ha-icon icon="mdi:undo-variant"></ha-icon></button>
+           <button class="icon-btn cancel" ${ed.saving ? "disabled" : ""} title="Quitter l'édition" aria-label="Quitter l'édition"><ha-icon icon="mdi:close"></ha-icon></button>
+         </div>`
+      : this._config.title || canEdit
+      ? `<div class="head">
+           <div class="title">${esc(this._config.title || "")}</div>
+           ${this._flash ? `<span class="flash"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(this._flash)}</span>` : ""}
+           ${canEdit ? `<button class="icon-btn edit" title="Modifier ce planning" aria-label="Modifier ce planning"><ha-icon icon="mdi:pencil"></ha-icon></button>` : ""}
+         </div>`
+      : "";
 
     const zonesView = ed ? ed.zones : zonesFromAttributes(a.zones);
     const zoneById = (id) => zonesView.find((z) => sameId(z.id, id));
@@ -677,12 +821,17 @@ class NetatmoScheduleCard extends BaseElement {
             const z = zoneById(s.zone);
             const width = ((s.end - s.start) / 1440) * 100;
             const sel = ed.sel && ed.sel.day === d && ed.sel.idx === idx;
+            const label =
+              width > 16
+                ? `<span class="sl-t">${fmtTemp(z?.temperature)}</span><span class="sl-z">${esc(z ? z.name : s.zone)}</span>`
+                : width > 7
+                ? `<span class="sl-t">${fmtTemp(z?.temperature)}</span>`
+                : "";
             return `<div class="seg" style="left:${(s.start / 1440) * 100}%;width:${width}%">
                 <button class="fill slot ${sel ? "selected" : ""}" data-day="${d}" data-idx="${idx}" style="background:${this._zoneColor(z)}"
                   title="${esc(`${fmtMin(s.start)} – ${fmtMin(s.end)} · ${z ? z.name : s.zone} ${fmtTemp(z?.temperature)}`)}"
-                  aria-label="${esc(`${cap(d)} ${fmtMin(s.start)} – ${fmtMin(s.end)}, ${z ? z.name : s.zone}`)}">${
-              width > 8 ? fmtTemp(z?.temperature) : ""
-            }</button></div>`;
+                  aria-pressed="${!!sel}"
+                  aria-label="${esc(`${cap(d)} ${fmtMin(s.start)} – ${fmtMin(s.end)}, ${z ? z.name : s.zone}`)}">${label}</button></div>`;
           })
           .join("");
       } else {
@@ -703,7 +852,12 @@ class NetatmoScheduleCard extends BaseElement {
       }
       const isToday = i === todayIdx;
       const marker = isToday && a.active && !ed ? `<div class="now" style="left:${(nowMin / 1440) * 100}%"></div>` : "";
-      return `<div class="row ${isToday ? "today" : ""}"><div class="day">${DAY_SHORT[i]}</div><div class="bar">${grid}${segs}${marker}</div></div>`;
+      const changed = ed && JSON.stringify(mergeSlots(ed.days[d])) !== JSON.stringify(mergeSlots(ed.orig.days[d]));
+      const row = `<div class="row ${isToday ? "today" : ""} ${ed && ed.sel && ed.sel.day === d ? "sel-row" : ""}"><div class="day">${
+        DAY_SHORT[i]
+      }${changed ? '<i class="mod" title="Jour modifié"></i>' : ""}</div><div class="bar">${grid}${segs}${marker}</div></div>`;
+      // En édition, le panneau du créneau s'ouvre juste sous le jour sélectionné
+      return ed && ed.sel && ed.sel.day === d ? row + this._slotPanel() : row;
     }).join("");
 
     const ticks = [0, 6, 12, 18, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${h}h</span>`).join("");
@@ -725,13 +879,15 @@ class NetatmoScheduleCard extends BaseElement {
           }</div>`;
     }
 
-    const editTop = ed
-      ? `<div class="hint">${
-          this._payload()
-            ? `<span class="dirty"><ha-icon icon="mdi:circle-medium"></ha-icon>Modifications non enregistrées</span>`
-            : "Touchez un créneau pour le modifier."
-        }</div>`
-      : "";
+    let editTop = "";
+    if (ed) {
+      const n = describeChanges(ed.orig, ed).length;
+      editTop = `<div class="hint">${
+        n
+          ? `<span class="dirty"><ha-icon icon="mdi:circle-edit-outline"></ha-icon>${n} modification${n > 1 ? "s" : ""} non enregistrée${n > 1 ? "s" : ""}</span>`
+          : `<ha-icon icon="mdi:gesture-tap"></ha-icon>Touchez un créneau pour changer sa zone ou ses horaires.`
+      }</div>`;
+    }
 
     root.innerHTML = `
       <style>${STYLE}</style>
@@ -742,7 +898,7 @@ class NetatmoScheduleCard extends BaseElement {
         ${editTop}
         ${rows}
         <div class="ticks">${ticks}</div>
-        ${ed ? this._slotPanel() + this._zonesPanel() + this._actionsBar() : `<div class="legend">${legend}</div>
+        ${ed ? `<div class="legend">${legend}</div>` + this._zonesPanel() + this._actionsBar() : `<div class="legend">${legend}</div>
         <div class="foot">Absent ${fmtTemp(a.away_temp)} · Hors-gel ${fmtTemp(a.hg_temp)}</div>`}
       </ha-card>`;
 
@@ -759,7 +915,8 @@ class NetatmoScheduleCard extends BaseElement {
     const zoneBtns = ed.zones
       .map(
         (z) =>
-          `<button class="zbtn ${sameId(z.id, seg.zone) ? "on" : ""}" data-zone="${esc(z.id)}" aria-pressed="${sameId(z.id, seg.zone)}">
+          `<button class="zbtn ${sameId(z.id, seg.zone) ? "on" : ""}" data-zone="${esc(z.id)}" aria-pressed="${sameId(z.id, seg.zone)}"
+             style="--zc:${this._zoneColor(z)}">
              <span class="sw" style="background:${this._zoneColor(z)}"></span>${esc(z.name)}<span class="t">${fmtTemp(z.temperature)}</span>${
                z.isNew ? '<span class="new">nouvelle</span>' : ""
              }</button>`
@@ -768,9 +925,13 @@ class NetatmoScheduleCard extends BaseElement {
     const startCtl =
       idx === 0
         ? `<span class="fixed">00:00 <small>(fixe)</small></span>`
-        : `<select class="start" aria-label="Heure de début">${startOptions(slots, idx)
-            .map((m) => `<option value="${m}" ${m === seg.start ? "selected" : ""}>${fmtMin(m)}</option>`)
-            .join("")}</select>`;
+        : `<span class="time-ctl">
+             <button class="icon-btn step nudge" data-delta="-15" ${nudgeStart(slots, idx, -STEP_MIN) === slots ? "disabled" : ""} aria-label="Début −15 min">−</button>
+             <select class="start" aria-label="Heure de début">${startOptions(slots, idx)
+               .map((m) => `<option value="${m}" ${m === seg.start ? "selected" : ""}>${fmtMin(m)}</option>`)
+               .join("")}</select>
+             <button class="icon-btn step nudge" data-delta="15" ${nudgeStart(slots, idx, STEP_MIN) === slots ? "disabled" : ""} aria-label="Début +15 min">+</button>
+           </span>`;
     const canSplit = splitPoint(slots, idx) !== null;
     const copyBoxes = DAYS.filter((d) => d !== day)
       .map(
@@ -779,16 +940,16 @@ class NetatmoScheduleCard extends BaseElement {
       )
       .join("");
     return `
-      <div class="panel slot-panel">
+      <div class="panel slot-panel" role="group" aria-label="Créneau sélectionné">
         <div class="panel-head">
-          <b>${cap(day)} · ${fmtMin(seg.start)} – ${fmtMin(seg.end)}</b>
+          <b><span class="sw big-sw" style="background:${this._zoneColor(ed.zones.find((z) => sameId(z.id, seg.zone)))}"></span>${cap(day)} · ${fmtMin(seg.start)} – ${fmtMin(seg.end)}</b>
           <button class="icon-btn close" title="Fermer" aria-label="Fermer"><ha-icon icon="mdi:close"></ha-icon></button>
         </div>
         <div class="lbl">Zone</div>
         <div class="zones">${zoneBtns}</div>
-        <div class="line"><span class="lbl">Début</span>${startCtl}</div>
+        <div class="line"><span class="lbl">Début</span>${startCtl}<span class="lbl end">Fin ${fmtMin(seg.end)}</span></div>
         <div class="btns">
-          <button class="btn split" ${canSplit ? "" : "disabled"}><ha-icon icon="mdi:call-split"></ha-icon>Diviser / ajouter un créneau après</button>
+          <button class="btn split" ${canSplit ? "" : "disabled"}><ha-icon icon="mdi:call-split"></ha-icon>Diviser le créneau</button>
           <button class="btn danger del" ${idx === 0 ? "disabled title=\"Le créneau de 00:00 ne peut pas être supprimé\"" : ""}><ha-icon icon="mdi:delete-outline"></ha-icon>Supprimer ce créneau</button>
         </div>
         <details class="copy" ${ed.copyTargets.length ? "open" : ""}>
@@ -814,9 +975,10 @@ class NetatmoScheduleCard extends BaseElement {
     const rows = ed.zones
       .map((z) => {
         const typeLabel = z.isNew ? (NEW_ZONE_TYPES.find((t) => t.key === z.type) || {}).label : "";
+        const changed = !z.isNew && changedZones(ed.orig.zones, [z]).length > 0;
         const head = `<span class="sw" style="background:${this._zoneColor(z)}"></span><span class="zname">${esc(z.name)}${
           z.isNew ? ` <span class="new">nouvelle · ${esc(typeLabel)}</span>` : ""
-        }</span>`;
+        }${changed ? ' <span class="new">modifiée</span>' : ""}</span>`;
         const del = z.isNew
           ? `<button class="icon-btn zdel" data-zid="${esc(z.id)}" title="Supprimer la zone" aria-label="Supprimer la zone ${esc(z.name)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button>`
           : "";
@@ -857,7 +1019,9 @@ class NetatmoScheduleCard extends BaseElement {
            </div>
          </div>`
       : `<div class="btns"><button class="btn add-zone-btn"><ha-icon icon="mdi:plus"></ha-icon>Ajouter une zone</button></div>`;
-    return `<details class="panel zones-panel"><summary>Zones (consignes)</summary>${rows}${add}</details>`;
+    return `<details class="panel zones-panel"><summary><ha-icon icon="mdi:thermometer"></ha-icon>Zones et consignes<span class="count">${
+      ed.zones.length
+    }</span></summary>${rows}${add}</details>`;
   }
 
   _actionsBar() {
@@ -866,20 +1030,33 @@ class NetatmoScheduleCard extends BaseElement {
     const errors = ed.errors.length
       ? `<div class="errors" role="alert">${ed.errors.map((e) => `<div>${esc(e)}</div>`).join("")}</div>`
       : "";
-    const confirm = ed.confirm
-      ? `<div class="confirm" role="alertdialog">
-           <div>Enregistrer les modifications du planning « ${esc(ed.name)} » sur Netatmo ?</div>
+    let confirm = "";
+    if (ed.confirm) {
+      const lines = describeChanges(ed.orig, ed);
+      confirm = `<div class="confirm" role="alertdialog" aria-label="Confirmer l'enregistrement">
+           <div class="c-title"><ha-icon icon="mdi:cloud-upload-outline"></ha-icon>Enregistrer sur Netatmo ?</div>
+           <div class="c-sub">Planning « ${esc(ed.name)} » — ${lines.length} modification${lines.length > 1 ? "s" : ""} :</div>
+           <ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
            <div class="btns">
-             <button class="btn no">Non</button>
-             <button class="btn primary yes">Oui, enregistrer</button>
+             <button class="btn no">Revenir</button>
+             <button class="btn primary yes"><ha-icon icon="mdi:check"></ha-icon>Enregistrer</button>
            </div>
-         </div>`
-      : "";
+         </div>`;
+    } else if (ed.confirmCancel) {
+      confirm = `<div class="confirm warn" role="alertdialog" aria-label="Abandonner les modifications">
+           <div class="c-title"><ha-icon icon="mdi:alert-outline"></ha-icon>Abandonner les modifications ?</div>
+           <div class="c-sub">Rien n'a été envoyé à Netatmo.</div>
+           <div class="btns">
+             <button class="btn no">Continuer l'édition</button>
+             <button class="btn danger drop"><ha-icon icon="mdi:delete-sweep-outline"></ha-icon>Abandonner</button>
+           </div>
+         </div>`;
+    }
     return `${errors}${confirm}
       <div class="actions">
-        <button class="btn cancel" ${ed.saving ? "disabled" : ""}>Annuler</button>
+        <button class="btn cancel" ${ed.saving ? "disabled" : ""}>${dirty ? "Annuler" : "Fermer"}</button>
         <button class="btn primary save" ${dirty && !ed.saving && !ed.confirm ? "" : "disabled"}>
-          ${ed.saving ? "Enregistrement…" : '<ha-icon icon="mdi:cloud-upload-outline"></ha-icon>Enregistrer sur Netatmo'}
+          ${ed.saving ? '<span class="spin"></span>Enregistrement…' : '<ha-icon icon="mdi:cloud-upload-outline"></ha-icon>Enregistrer sur Netatmo'}
         </button>
       </div>`;
   }
@@ -918,6 +1095,13 @@ class NetatmoScheduleCard extends BaseElement {
       if (!z) return;
       this._touch();
       ed.days[ed.sel.day] = setSlotZone(slotsOf(), ed.sel.idx, z.id);
+      this._refresh();
+    });
+    on(".nudge", "click", (b) => {
+      const next = nudgeStart(slotsOf(), ed.sel.idx, Number(b.dataset.delta));
+      if (next === slotsOf()) return;
+      this._touch();
+      ed.days[ed.sel.day] = next;
       this._refresh();
     });
     on(".start", "change", (s) => {
@@ -972,7 +1156,7 @@ class NetatmoScheduleCard extends BaseElement {
       this._zonesOpen = true;
       this._refresh();
     };
-    on(".step", "click", (b) => {
+    on(".step:not(.nudge)", "click", (b) => {
       const input = b.parentElement.querySelector("input");
       const base = input.value === "" ? 19 : Number(input.value);
       setTemp(b, base + Number(b.dataset.delta));
@@ -1032,10 +1216,10 @@ class NetatmoScheduleCard extends BaseElement {
     });
     on(".zdel", "click", (b) => {
       const res = removeZone(ed.zones, ed.days, b.dataset.zid);
-      this._touch();
       if (res.error) {
         ed.errors = [res.error];
       } else {
+        this._touch();
         ed.zones = res.zones;
         ed.days = res.days;
       }
@@ -1051,8 +1235,11 @@ class NetatmoScheduleCard extends BaseElement {
     on(".save", "click", () => this._askSave());
     on(".no", "click", () => {
       ed.confirm = false;
+      ed.confirmCancel = false;
       this._refresh();
     });
+    on(".drop", "click", () => this._cancelEdit(true));
+    on(".undo", "click", () => this._undo());
     on(".yes", "click", () => this._save());
   }
 }
@@ -1162,7 +1349,60 @@ const STYLE = `
   .confirm { margin-top: 12px; padding: 12px; border-radius: 10px; border: 1px solid var(--primary-color); }
   .confirm .btns { justify-content: flex-end; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  /* ---------- mode édition (v1.0) ---------- */
+  ha-card.editing { box-shadow: 0 0 0 2px var(--primary-color), var(--ha-card-box-shadow, none); }
+  .edit-head { margin: -16px -16px 12px; padding: 10px 8px 10px 16px; border-radius: var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px) 0 0;
+               background: color-mix(in srgb, var(--primary-color) 12%, transparent); }
+  .mode-ico { width: 36px; height: 36px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex: none;
+              background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .mode-ico ha-icon { --mdc-icon-size: 20px; }
+  .edit-head .title { display: flex; flex-direction: column; line-height: 1.2; overflow: hidden; }
+  .edit-head .title small { font-size: .68em; font-weight: 500; text-transform: uppercase; letter-spacing: .06em; color: var(--primary-color); }
+  .icon-btn:disabled { opacity: .35; cursor: default; background: none; }
+  .hint { display: flex; align-items: center; gap: 6px; }
+  .hint ha-icon { --mdc-icon-size: 18px; }
+  .dirty { gap: 4px; padding: 2px 10px 2px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warning-color, #e6a23c) 14%, transparent); }
+  .day { position: relative; }
+  .mod { position: absolute; top: 50%; right: 0; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--warning-color, #e6a23c); font-style: normal; }
+  .sel-row .day { color: var(--primary-text-color); font-weight: 600; }
+  .slot { flex-direction: column; gap: 1px; line-height: 1.05; transition: filter .12s, transform .12s; }
+  .slot:active { transform: scale(.97); }
+  .slot:focus-visible { outline: 3px solid var(--primary-color); outline-offset: -3px; }
+  .sl-t { font-size: 1.05em; }
+  .sl-z { font-size: .82em; font-weight: 500; opacity: .9; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; box-sizing: border-box; }
+  .slot-panel { margin: 4px 0 10px 40px; position: relative; background: var(--card-background-color, #fff);
+                box-shadow: 0 4px 18px rgba(0,0,0,.14); border-color: transparent; animation: pop .14s ease-out; }
+  @keyframes pop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+  .panel-head b { display: inline-flex; align-items: center; gap: 8px; }
+  .big-sw { width: 14px; height: 14px; border-radius: 4px; }
+  .zbtn { transition: background .12s, border-color .12s; }
+  .zbtn.on { border: 2px solid var(--zc, var(--primary-color)); background: color-mix(in srgb, var(--zc, var(--primary-color)) 18%, transparent); }
+  .time-ctl { display: inline-flex; align-items: center; gap: 4px; }
+  .line .lbl.end { margin-left: auto; min-width: 0; }
+  .zones-panel summary { gap: 8px; }
+  .zones-panel summary ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color); }
+  .count { font-size: .75em; font-weight: 500; padding: 1px 8px; border-radius: 999px; color: var(--secondary-text-color);
+           background: var(--card-background-color, rgba(127,127,127,.12)); }
+  .zrow + .zrow { border-top: 1px solid color-mix(in srgb, var(--divider-color) 60%, transparent); }
+  .zrow.room { border-top: none; }
+  .confirm { background: var(--card-background-color, transparent); }
+  .confirm.warn { border-color: var(--warning-color, #e6a23c); }
+  .c-title { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 1.05em; }
+  .c-title ha-icon { color: var(--primary-color); }
+  .confirm.warn .c-title ha-icon { color: var(--warning-color, #e6a23c); }
+  .c-sub { margin-top: 4px; font-size: .85em; color: var(--secondary-text-color); }
+  .confirm ul { margin: 8px 0 0; padding-left: 20px; font-size: .88em; max-height: 220px; overflow: auto; }
+  .confirm li { margin: 3px 0; }
+  .editing .actions { position: sticky; bottom: 0; z-index: 2; margin: 14px -16px -12px; padding: 10px 16px 12px;
+                      background: var(--card-background-color, #fff); border-top: 1px solid var(--divider-color);
+                      border-radius: 0 0 var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px); }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .slot-panel, .spin { animation: none; } .slot, .zbtn { transition: none; } }
   @media (max-width: 420px) {
+    .edit-head { margin: -12px -10px 10px; padding-left: 10px; }
+    .slot-panel { margin-left: 0; }
+    .editing .actions { margin: 14px -10px -10px; padding: 10px; }
     ha-card { padding: 12px 10px 10px; }
     .row { gap: 6px; } .day { width: 26px; } .ticks { margin-left: 32px; }
     .actions .btn, .slot-panel .btns .btn { flex: 1 1 auto; }
