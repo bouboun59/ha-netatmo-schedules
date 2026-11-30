@@ -10,7 +10,8 @@ L'intégration Netatmo officielle n'expose que le nom des plannings ; celle-ci r
   - `zones` : zones du planning avec consigne par pièce
   - `days` : détail jour par jour (`lundi` … `dimanche`) avec `start`, `end`, `zone`, `temperature`
 - **une carte dashboard** `custom:netatmo-schedule-card` : grille de la semaine colorée par zone,
-  onglets pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning ».
+  onglets pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning »,
+  et **éditeur visuel** (v0.4.0) pour modifier créneaux et consignes depuis la carte.
 - **une action** `netatmo_schedules.refresh` : force la relecture des plannings depuis le cloud
   (sinon l'intégration Netatmo les relit toutes les 3 h environ).
 - **des actions d'écriture** (v0.3.0) : `create_schedule`, `update_schedule`, `copy_schedule`
@@ -33,12 +34,50 @@ type: custom:netatmo-schedule-card
 title: Chauffage
 # entity: sensor.plannings_netatmo_travail   # optionnel : un seul planning
 # show_activate: false                       # masque le bouton « Activer ce planning »
+# editable: false                            # masque le bouton « Modifier » (éditeur visuel)
 # color_mode: zone                           # couleurs par type de zone (défaut : par consigne)
 # colors:                                    # couleur imposée pour une zone
 #   Nuit: "#5b7fd6"
 ```
 
 Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planning actif.
+
+### Éditeur visuel (v0.4.0)
+
+Le bouton **crayon** de l'en-tête modifie le planning affiché (onglet courant), directement
+dans la grille de la semaine. Option `editable: false` pour le masquer (ex. tablette murale
+en lecture seule).
+
+- **Toucher un créneau** ouvre son panneau : choix de la zone (avec sa couleur), heure de début
+  par pas de 15 min (le premier créneau du jour reste à 00:00), **Diviser / ajouter un créneau
+  après** (coupe le créneau en deux), **Supprimer ce créneau** (le précédent s'allonge ; pas pour
+  celui de 00:00) et **Copier ce jour vers…** (cases lundi … dimanche).
+- **Zones (consignes)** : consigne de chaque zone de 7 à 30 °C, par pas de 0,5 ; si une zone a des
+  consignes différentes selon les pièces, elles sont modifiables pièce par pièce.
+- **Enregistrer sur Netatmo** (actif seulement s'il y a des modifications, signalées par
+  « Modifications non enregistrées ») : la carte vérifie le planning (jours commençant à 00:00,
+  heures croissantes, zones existantes, consignes 7–30 °C), demande confirmation, puis appelle
+  `netatmo_schedules.update_schedule` avec l'identifiant du planning (`schedule_id`), **seulement
+  les jours modifiés** (`"HH:MM Zone, …"`) et **seulement les consignes modifiées**. En cas de refus,
+  le message de l'action est affiché et les modifications sont conservées ; sinon « Enregistré »
+  s'affiche et le capteur se met à jour après la relecture du planning.
+- **Annuler** abandonne toutes les modifications. Rien n'est jamais envoyé sans ce clic
+  sur « Enregistrer » puis la confirmation.
+
+Pour essayer l'éditeur sans risque sur un planning de test :
+
+```yaml
+type: custom:netatmo-schedule-card
+entity: sensor.plannings_netatmo_test_claude
+title: Test éditeur
+show_activate: false
+```
+
+La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=0.4.0`) : après une
+mise à jour de l'intégration et un redémarrage, le navigateur charge la nouvelle version (au besoin,
+vider le cache de l'appli mobile / de la tablette). Si vous aviez ajouté la carte vous-même comme
+ressource de tableau de bord, supprimez cette ressource : elle n'est pas nécessaire et peut rester
+en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 0.4.0`).
 
 ## Écrire des plannings (actions)
 
