@@ -52,7 +52,28 @@ Contrôles avant envoi (refus avec un message en français) : chaque jour commen
 croissants, zones existantes, consignes entre 7 et 30 °C (zones, `away_temp`, `hg_temp`), au moins
 une zone **confort** (type 0) et une zone **nuit** (type 1), pas de zone Absent/Hors-gel (ce sont
 `away_temp` / `hg_temp`). Après l'écriture, les plannings sont relus automatiquement (~15 s).
-Les actions renvoient `schedule_id`, `name` et `home_id` (utilisable avec `response_variable`).
+Les actions renvoient `schedule_id`, `name`, `home_id`, `encoding` et `api_response` (statut HTTP
+et corps brut renvoyés par Netatmo), utilisables avec `response_variable`. Si Netatmo ne renvoie pas
+l'identifiant du planning créé, il est retrouvé par son nom après relecture (`found: false` sinon).
+Les nouveaux plannings apparaissent comme capteurs sans redémarrage.
+
+### Encodage de la requête (diagnostic)
+
+Champ avancé `encoding`, pour tester les variantes de l'API Netatmo sans nouvelle version :
+
+| valeur | envoi | défaut pour |
+|---|---|---|
+| `json` | tout dans le corps JSON | `create_schedule`, `copy_schedule` |
+| `form` | tout en `application/x-www-form-urlencoded`, `zones`/`timetable` sérialisés en JSON (comme ioBroker) | — |
+| `query_json` | `home_id`/`schedule_id`/`name` dans l'URL, le reste en JSON (comme pyatmo) | `update_schedule` |
+
+La requête et la réponse brute sont journalisées en `debug` :
+
+```yaml
+logger:
+  logs:
+    custom_components.netatmo_schedules: debug
+```
 
 ### `netatmo_schedules.create_schedule`
 

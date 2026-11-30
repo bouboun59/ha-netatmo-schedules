@@ -8,6 +8,7 @@ Format de la timetable : [{"m_offset": 0, "zone_id": 1}, ...] (minutes depuis lu
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from typing import Any, Iterable
@@ -418,3 +419,39 @@ def schedule_to_api(schedule: Any) -> tuple[list[dict[str, Any]], list[dict[str,
     ]
     timetable = [{"m_offset": t.m_offset, "zone_id": t.zone_id} for t in schedule.timetable]
     return zones, timetable
+
+
+# ---------------------------------------------------------------- requête API
+
+ENCODINGS = ("json", "form", "query_json")
+_QUERY_FIELDS = ("home_id", "schedule_id", "name")
+
+
+def build_request_params(encoding: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """Argument « params » de pyatmo auth.async_post_api_request selon l'encodage.
+
+    pyatmo (prepare_request_arguments) : la clé « params » part en query string,
+    la clé « json » en corps JSON, et sinon tout le dict part en corps
+    application/x-www-form-urlencoded.
+    - json       : tout dans le corps JSON
+    - form       : tout en form-urlencoded, zones/timetable sérialisés en JSON (comme ioBroker)
+    - query_json : home_id/schedule_id/name en query string, le reste en JSON (comme pyatmo)
+    """
+    fields = {k: v for k, v in fields.items() if v is not None}
+    if encoding == "json":
+        return {"json": fields}
+    if encoding == "form":
+        return {
+            k: json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+            if isinstance(v, (list, dict))
+            else str(v)
+            for k, v in fields.items()
+        }
+    if encoding == "query_json":
+        return {
+            "params": {k: v for k, v in fields.items() if k in _QUERY_FIELDS},
+            "json": {k: v for k, v in fields.items() if k not in _QUERY_FIELDS},
+        }
+    raise ScheduleValidationError(
+        f"Encodage « {encoding} » inconnu (attendu : {', '.join(ENCODINGS)})."
+    )

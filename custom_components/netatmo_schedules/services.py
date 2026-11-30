@@ -12,23 +12,23 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_call_later
 
 from .const import (
     API_CREATE_SCHEDULE,
     API_SYNC_SCHEDULE,
     DOMAIN,
-    REFRESH_DELAY,
     SERVICE_COPY_SCHEDULE,
     SERVICE_CREATE_SCHEDULE,
     SERVICE_UPDATE_SCHEDULE,
 )
 from .coordinator import get_netatmo_data_handlers
 from .schedule_builder import (
+    ENCODINGS,
     ScheduleValidationError,
     ZoneLookup,
     apply_zone_changes,
     build_new_zones,
+    build_request_params,
     build_timetable,
     check_temperature,
     normalize,
@@ -68,6 +68,7 @@ CREATE_SCHEMA = vol.Schema(
         vol.Optional("away_temp", default=12): vol.Coerce(float),
         vol.Optional("hg_temp", default=7): vol.Coerce(float),
         vol.Optional("home_id"): cv.string,
+        vol.Optional("encoding", default="json"): vol.In(ENCODINGS),
     }
 )
 UPDATE_SCHEMA = vol.Schema(
@@ -78,12 +79,15 @@ UPDATE_SCHEMA = vol.Schema(
         vol.Optional("days"): DAYS_SCHEMA,
         vol.Optional("away_temp"): vol.Coerce(float),
         vol.Optional("hg_temp"): vol.Coerce(float),
+        # pyatmo (async_sync_schedule) envoie home_id/schedule_id/name en query string
+        vol.Optional("encoding", default="query_json"): vol.In(ENCODINGS),
     }
 )
 COPY_SCHEMA = vol.Schema(
     {
         vol.Required("source"): cv.string,
         vol.Required("new_name"): cv.string,
+        vol.Optional("encoding", default="json"): vol.In(ENCODINGS),
     }
 )
 
@@ -173,36 +177,44 @@ def _check_name(home: Any, name: str, exclude_id: str | None = None) -> str:
     return name
 
 
-async def _post(home: Any, endpoint: str, query: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
-    """Appel API au format pyatmo : paramètres d'URL + corps JSON."""
-    _LOGGER.debug("POST %s params=%s json=%s", endpoint, query, body)
+async def _post(home: Any, endpoint: str, fields: dict[str, Any], encoding: str) -> dict[str, Any]:
+    """Appel API ; renvoie {"http_status", "body"} (réponse brute de Netatmo)."""
+    params = build_request_params(encoding, fields)
+    _LOGGER.debug("POST %s (encodage %s) : %s", endpoint, encoding, params)
     try:
-        resp = await home.auth.async_post_api_request(
-            endpoint=endpoint, params={"params": query, "json": body}
-        )
-        data = await resp.json()
+        resp = await home.auth.async_post_api_request(endpoint=endpoint, params=params)
+        status = getattr(resp, "status", None)
+        try:
+            data: Any = await resp.json(content_type=None)
+        except Exception:  # noqa: BLE001 - corps non JSON
+            data = await resp.text()
     except Exception as err:  # noqa: BLE001 - pyatmo lève ApiError & co.
         raise HomeAssistantError(f"Échec de l'appel Netatmo {endpoint} : {err}") from err
+    _LOGGER.debug("Réponse %s : HTTP %s %s", endpoint, status, data)
+    api_response = {"http_status": status, "body": data}
     if not isinstance(data, dict) or data.get("status") != "ok":
-        raise HomeAssistantError(f"Netatmo a refusé la requête {endpoint} : {data}")
-    return data
+        raise HomeAssistantError(f"Netatmo a refusé la requête {endpoint} (HTTP {status}) : {data}")
+    return api_response
 
 
-async def _refresh(hass: HomeAssistant) -> None:
-    """Relit les plannings : Netatmo (homesdata) puis notre coordinator."""
-    for handler in get_netatmo_data_handlers(hass):
-        try:
-            handler.async_force_update("account")
-        except (KeyError, ValueError, AttributeError) as err:
-            _LOGGER.warning("Rafraîchissement Netatmo impossible : %s", err)
+async def _refresh(hass: HomeAssistant, handler: Any) -> None:
+    """Relit les plannings : topologie Netatmo (homesdata) puis notre coordinator.
 
-    async def _later(_now: Any) -> None:
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            if entry.state is ConfigEntryState.LOADED:
-                await entry.runtime_data.async_request_refresh()
-
-    # Le data handler Netatmo traite la file de mise à jour toutes les ~10 s
-    async_call_later(hass, REFRESH_DELAY, _later)
+    handler.async_force_update("account") ne fait que remettre la lecture de
+    homesdata en tête de file (traitée au prochain tick du data handler) : on lit
+    donc la topologie directement, puis on le notifie pour les entités Netatmo.
+    """
+    try:
+        await handler.account.async_update_topology()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Relecture de la topologie Netatmo impossible : %s", err)
+    try:
+        handler.async_force_update("account")
+    except (KeyError, ValueError, AttributeError) as err:
+        _LOGGER.debug("async_force_update impossible : %s", err)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            await entry.runtime_data.async_refresh()
 
 
 def _validate(zones, timetable, away_temp, hg_temp) -> None:
@@ -212,17 +224,41 @@ def _validate(zones, timetable, away_temp, hg_temp) -> None:
         raise ServiceValidationError(str(err)) from err
 
 
-async def _create(hass: HomeAssistant, home: Any, name: str, zones, timetable, away_temp, hg_temp) -> ServiceResponse:
+async def _create(
+    hass: HomeAssistant, target: _Target, name: str, zones, timetable, away_temp, hg_temp, encoding: str
+) -> ServiceResponse:
+    home = target.home
     _validate(zones, timetable, away_temp, hg_temp)
-    data = await _post(
-        home,
-        API_CREATE_SCHEDULE,
-        {"home_id": home.entity_id, "name": name},
-        {"zones": zones, "timetable": timetable, "away_temp": away_temp, "hg_temp": hg_temp},
-    )
-    await _refresh(hass)
-    body = data.get("body") or {}
-    return {"schedule_id": body.get("schedule_id"), "name": name, "home_id": home.entity_id}
+    fields = {
+        "home_id": home.entity_id,
+        "name": name,
+        "zones": zones,
+        "timetable": timetable,
+        "hg_temp": hg_temp,
+        "away_temp": away_temp,
+    }
+    api_response = await _post(home, API_CREATE_SCHEDULE, fields, encoding)
+    await _refresh(hass, target.handler)
+    body = api_response["body"].get("body")
+    schedule_id = body.get("schedule_id") if isinstance(body, dict) else None
+    if not schedule_id:
+        # Id non renvoyé : on le retrouve par son nom dans la topologie relue
+        fresh = target.handler.account.homes.get(home.entity_id, home)
+        found = [s for s in _therm_schedules(fresh) if normalize(s.name) == normalize(name)]
+        if found:
+            schedule_id = found[0].entity_id
+        else:
+            _LOGGER.warning(
+                "Planning « %s » absent après création (réponse Netatmo : %s)", name, api_response
+            )
+    return {
+        "schedule_id": schedule_id,
+        "name": name,
+        "home_id": home.entity_id,
+        "found": schedule_id is not None,
+        "encoding": encoding,
+        "api_response": api_response,
+    }
 
 
 def async_register_services(hass: HomeAssistant) -> None:
@@ -240,7 +276,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             hg = check_temperature(call.data["hg_temp"], "hg_temp")
         except ScheduleValidationError as err:
             raise ServiceValidationError(str(err)) from err
-        return await _create(hass, home, name, zones, timetable, away, hg)
+        return await _create(hass, target, name, zones, timetable, away, hg, call.data["encoding"])
 
     async def update_schedule(call: ServiceCall) -> ServiceResponse:
         target = _find_schedule(hass, call.data["schedule"])
@@ -260,22 +296,36 @@ def async_register_services(hass: HomeAssistant) -> None:
         except ScheduleValidationError as err:
             raise ServiceValidationError(str(err)) from err
         _validate(zones, timetable, away, hg)
-        await _post(
-            home,
-            API_SYNC_SCHEDULE,
+        fields = {
+            "home_id": home.entity_id,
+            "schedule_id": schedule.entity_id,
             # Le vrai nom (pyatmo envoie « Default », ce qui renommerait le planning)
-            {"home_id": home.entity_id, "schedule_id": schedule.entity_id, "name": name},
-            {"zones": zones, "timetable": timetable, "away_temp": away, "hg_temp": hg},
-        )
-        await _refresh(hass)
-        return {"schedule_id": schedule.entity_id, "name": name, "home_id": home.entity_id}
+            "name": name,
+            "zones": zones,
+            "timetable": timetable,
+            "hg_temp": hg,
+            "away_temp": away,
+        }
+        encoding = call.data["encoding"]
+        api_response = await _post(home, API_SYNC_SCHEDULE, fields, encoding)
+        await _refresh(hass, target.handler)
+        return {
+            "schedule_id": schedule.entity_id,
+            "name": name,
+            "home_id": home.entity_id,
+            "encoding": encoding,
+            "api_response": api_response,
+        }
 
     async def copy_schedule(call: ServiceCall) -> ServiceResponse:
         target = _find_schedule(hass, call.data["source"])
         home, schedule = target.home, target.schedule
         name = _check_name(home, call.data["new_name"])
         zones, timetable = schedule_to_api(schedule)
-        return await _create(hass, home, name, zones, timetable, schedule.away_temp, schedule.hg_temp)
+        return await _create(
+            hass, target, name, zones, timetable, schedule.away_temp, schedule.hg_temp,
+            call.data["encoding"],
+        )
 
     for service, handler, schema in (
         (SERVICE_CREATE_SCHEDULE, create_schedule, CREATE_SCHEMA),

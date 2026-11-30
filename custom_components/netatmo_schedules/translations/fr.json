@@ -26,11 +26,11 @@
         },
         "zones": {
           "name": "Zones",
-          "description": "Liste de zones : name, type (confort, nuit, eco, confort+, perso), temperature (°C, toutes les pièces) et rooms optionnel ({pièce: °C}). Il faut au moins une zone confort et une zone nuit."
+          "description": "Liste de zones avec name, type (confort, nuit, eco, confort+, perso), temperature en °C pour toutes les pièces, et rooms optionnel (consigne par pièce). Il faut au moins une zone confort et une zone nuit."
         },
         "days": {
           "name": "Jours",
-          "description": "Créneaux par jour : {lundi: \"00:00 Nuit, 06:00 Confort, 22:30 Nuit\", …}. Chaque jour commence à 00:00. Plages acceptées : lundi-vendredi, samedi-dimanche, tous ; noms anglais acceptés."
+          "description": "Créneaux par jour, par exemple lundi: \"00:00 Nuit, 06:00 Confort, 22:30 Nuit\". Chaque jour commence à 00:00. Plages acceptées : lundi-vendredi, samedi-dimanche, tous ; noms anglais acceptés."
         },
         "away_temp": {
           "name": "Consigne absent",
@@ -43,6 +43,10 @@
         "home_id": {
           "name": "Logement",
           "description": "Identifiant ou nom du logement Netatmo (seulement s'il y en a plusieurs)."
+        },
+        "encoding": {
+          "name": "Encodage (diagnostic)",
+          "description": "Format de la requête envoyée à Netatmo : json (tout dans le corps JSON), form (form-urlencoded, comme ioBroker) ou query_json (identifiants et nom dans l'URL, le reste en JSON, comme pyatmo)."
         }
       }
     },
@@ -60,11 +64,11 @@
         },
         "zones": {
           "name": "Zones",
-          "description": "Changements de zones : [{zone: \"Confort\", temperature: 20, rooms: {Chambre: 18}, name: \"Nouveau nom\"}]. Une zone inconnue avec un « type » est ajoutée."
+          "description": "Changements de zones, par exemple zone: Confort avec temperature: 20, ou rooms pour une consigne par pièce, ou name pour renommer. Une zone inconnue accompagnée d'un type est ajoutée."
         },
         "days": {
           "name": "Jours",
-          "description": "Jours à remplacer : {mercredi: \"00:00 Nuit, 07:00 Confort, 22:00 Nuit\"}. Les autres jours sont conservés."
+          "description": "Jours à remplacer, par exemple mercredi: \"00:00 Nuit, 07:00 Confort, 22:00 Nuit\". Les autres jours sont conservés."
         },
         "away_temp": {
           "name": "Consigne absent",
@@ -73,6 +77,10 @@
         "hg_temp": {
           "name": "Consigne hors-gel",
           "description": "Nouvelle température en mode hors-gel."
+        },
+        "encoding": {
+          "name": "Encodage (diagnostic)",
+          "description": "Format de la requête envoyée à Netatmo : json (tout dans le corps JSON), form (form-urlencoded, comme ioBroker) ou query_json (identifiants et nom dans l'URL, le reste en JSON, comme pyatmo)."
         }
       }
     },
@@ -87,6 +95,10 @@
         "new_name": {
           "name": "Nouveau nom",
           "description": "Nom de la copie."
+        },
+        "encoding": {
+          "name": "Encodage (diagnostic)",
+          "description": "Format de la requête envoyée à Netatmo : json (tout dans le corps JSON), form (form-urlencoded, comme ioBroker) ou query_json (identifiants et nom dans l'URL, le reste en JSON, comme pyatmo)."
         }
       }
     }

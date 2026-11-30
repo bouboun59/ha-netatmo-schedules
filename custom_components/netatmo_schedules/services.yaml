@@ -42,6 +42,16 @@ create_schedule:
       required: false
       selector:
         text:
+    encoding:
+      required: false
+      advanced: true
+      default: json
+      selector:
+        select:
+          options:
+            - json
+            - form
+            - query_json
 
 update_schedule:
   fields:
@@ -80,6 +90,16 @@ update_schedule:
           max: 30
           step: 0.5
           unit_of_measurement: "°C"
+    encoding:
+      required: false
+      advanced: true
+      default: query_json
+      selector:
+        select:
+          options:
+            - json
+            - form
+            - query_json
 
 copy_schedule:
   fields:
@@ -93,3 +113,13 @@ copy_schedule:
       example: "Test Claude"
       selector:
         text:
+    encoding:
+      required: false
+      advanced: true
+      default: json
+      selector:
+        select:
+          options:
+            - json
+            - form
+            - query_json

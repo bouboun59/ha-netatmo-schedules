@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "netatmo_schedules"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 NETATMO_DOMAIN = "netatmo"
 NETATMO_DATA_HANDLER = "netatmo_data_handler"
 NETATMO_ACCOUNT_PUBLISHER = "account"
@@ -18,10 +18,6 @@ SERVICE_COPY_SCHEDULE = "copy_schedule"
 
 API_CREATE_SCHEDULE = "api/createnewhomeschedule"
 API_SYNC_SCHEDULE = "api/synchomeschedule"
-
-# Délai avant de relire nos plannings après une écriture (le data handler Netatmo
-# traite sa file de mise à jour toutes les ~10 s)
-REFRESH_DELAY = 15
 
 MINUTES_PER_DAY = 1440
 MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY

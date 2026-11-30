@@ -26,11 +26,11 @@
         },
         "zones": {
           "name": "Zones",
-          "description": "List of zones: name, type (comfort, night, eco, comfort+, custom), temperature (°C, all rooms) and optional rooms ({room: °C}). At least one comfort and one night zone are required."
+          "description": "List of zones with name, type (comfort, night, eco, comfort+, custom), temperature in °C for all rooms, and optional rooms (per-room setpoint). At least one comfort and one night zone are required."
         },
         "days": {
           "name": "Days",
-          "description": "Slots per day: {monday: \"00:00 Night, 06:00 Comfort, 22:30 Night\", …}. Each day starts at 00:00. French or English day names, ranges like monday-friday, or all."
+          "description": "Slots per day, for example monday: \"00:00 Night, 06:00 Comfort, 22:30 Night\". Each day starts at 00:00. French or English day names, ranges like monday-friday, or all."
         },
         "away_temp": {
           "name": "Away temperature",
@@ -43,6 +43,10 @@
         "home_id": {
           "name": "Home",
           "description": "Netatmo home id or name (only if you have several homes)."
+        },
+        "encoding": {
+          "name": "Encoding (diagnostic)",
+          "description": "Request format sent to Netatmo: json (everything in the JSON body), form (form-urlencoded, like ioBroker) or query_json (ids and name in the URL, the rest as JSON, like pyatmo)."
         }
       }
     },
@@ -60,11 +64,11 @@
         },
         "zones": {
           "name": "Zones",
-          "description": "Zone changes: [{zone: \"Comfort\", temperature: 20, rooms: {Bedroom: 18}, name: \"New name\"}]. An unknown zone with a \"type\" is added."
+          "description": "Zone changes, for example zone: Comfort with temperature: 20, or rooms for per-room setpoints, or name to rename. An unknown zone with a type is added."
         },
         "days": {
           "name": "Days",
-          "description": "Days to replace: {wednesday: \"00:00 Night, 07:00 Comfort, 22:00 Night\"}. Other days are kept."
+          "description": "Days to replace, for example wednesday: \"00:00 Night, 07:00 Comfort, 22:00 Night\". Other days are kept."
         },
         "away_temp": {
           "name": "Away temperature",
@@ -73,6 +77,10 @@
         "hg_temp": {
           "name": "Frost guard temperature",
           "description": "New frost guard temperature."
+        },
+        "encoding": {
+          "name": "Encoding (diagnostic)",
+          "description": "Request format sent to Netatmo: json (everything in the JSON body), form (form-urlencoded, like ioBroker) or query_json (ids and name in the URL, the rest as JSON, like pyatmo)."
         }
       }
     },
@@ -87,6 +95,10 @@
         "new_name": {
           "name": "New name",
           "description": "Name of the copy."
+        },
+        "encoding": {
+          "name": "Encoding (diagnostic)",
+          "description": "Request format sent to Netatmo: json (everything in the JSON body), form (form-urlencoded, like ioBroker) or query_json (ids and name in the URL, the rest as JSON, like pyatmo)."
         }
       }
     }

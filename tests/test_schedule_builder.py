@@ -208,3 +208,32 @@ def test_validate_errors():
     assert "hors limites" in err(z=bad)
     assert "Absent/Hors-gel" in err(z=zones + [{"id": 9, "name": "Absent", "type": 2, "rooms": [{"id": "r1", "therm_setpoint_temperature": 12}]}])
     assert "vide" in err(t=[])
+
+
+# ---------------------------------------------------------------- encodage de la requête
+
+FIELDS = {"home_id": "H1", "name": "Test Claude", "zones": [{"id": 0, "name": "Éco"}],
+          "timetable": [{"m_offset": 0, "zone_id": 0}], "hg_temp": 7.0, "away_temp": 12}
+
+
+def test_request_json():
+    assert sb.build_request_params("json", FIELDS) == {"json": FIELDS}
+
+
+def test_request_form():
+    params = sb.build_request_params("form", FIELDS)
+    assert "json" not in params and "params" not in params
+    assert params["home_id"] == "H1" and params["hg_temp"] == "7.0" and params["away_temp"] == "12"
+    assert params["zones"] == '[{"id":0,"name":"Éco"}]'
+    assert params["timetable"] == '[{"m_offset":0,"zone_id":0}]'
+
+
+def test_request_query_json():
+    params = sb.build_request_params("query_json", dict(FIELDS, schedule_id="S1"))
+    assert params["params"] == {"home_id": "H1", "name": "Test Claude", "schedule_id": "S1"}
+    assert set(params["json"]) == {"zones", "timetable", "hg_temp", "away_temp"}
+
+
+def test_request_unknown_encoding():
+    with pytest.raises(ScheduleValidationError, match="Encodage"):
+        sb.build_request_params("xml", FIELDS)
