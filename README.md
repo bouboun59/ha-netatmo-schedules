@@ -52,6 +52,10 @@ Contrôles avant envoi (refus avec un message en français) : chaque jour commen
 croissants, zones existantes, consignes entre 7 et 30 °C (zones, `away_temp`, `hg_temp`), au moins
 une zone **confort** (type 0) et une zone **nuit** (type 1), pas de zone Absent/Hors-gel (ce sont
 `away_temp` / `hg_temp`). Après l'écriture, les plannings sont relus automatiquement (~15 s).
+Les entrées redondantes (même zone que le créneau précédent, typiquement le `00:00` d'un jour qui
+continue la zone de la veille) ne sont pas envoyées : Netatmo les refuse (« two same consecutive
+zone_id in timetable », code 21). Toute réponse Netatmo contenant une erreur (même avec
+`status: ok`) fait échouer l'action avec le message et le code Netatmo.
 Les actions renvoient `schedule_id`, `name`, `home_id`, `encoding` et `api_response` (statut HTTP
 et corps brut renvoyés par Netatmo), utilisables avec `response_variable`. Si Netatmo ne renvoie pas
 l'identifiant du planning créé, il est retrouvé par son nom après relecture (`found: false` sinon).

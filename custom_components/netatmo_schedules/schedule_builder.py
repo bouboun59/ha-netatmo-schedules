@@ -339,7 +339,23 @@ def build_timetable(
             {"m_offset": day * MINUTES_PER_DAY + minute, "zone_id": zone_id}
             for minute, zone_id in program
         )
-    return sorted(entries, key=lambda e: e["m_offset"])
+    return dedupe_timetable(entries)
+
+
+def dedupe_timetable(entries: Iterable[dict[str, Any]]) -> list[dict[str, int]]:
+    """Trie et supprime les entrées dont la zone est identique à la précédente.
+
+    Netatmo refuse « two same consecutive zone_id in timetable » (code 21) : les
+    entrées 00:00 redondantes (même zone que la veille au soir) ne sont pas envoyées.
+    La première entrée (lundi 00:00) est toujours conservée.
+    """
+    result: list[dict[str, int]] = []
+    for entry in sorted(entries, key=lambda e: int(e["m_offset"])):
+        entry = {"m_offset": int(entry["m_offset"]), "zone_id": entry["zone_id"]}
+        if result and str(result[-1]["zone_id"]) == str(entry["zone_id"]):
+            continue
+        result.append(entry)
+    return result
 
 
 # ---------------------------------------------------------------- validation finale
@@ -390,6 +406,8 @@ def validate_schedule(
                 errors.append("Le planning doit commencer le lundi à 00:00 (m_offset 0).")
             if any(b <= a for a, b in zip(offsets, offsets[1:])):
                 errors.append("Les créneaux (m_offset) doivent être strictement croissants.")
+        if any(str(a.get("zone_id")) == str(b.get("zone_id")) for a, b in zip(timetable, timetable[1:])):
+            errors.append("Deux créneaux consécutifs ont la même zone (refusé par Netatmo).")
             if any(o < 0 or o >= MINUTES_PER_WEEK for o in offsets):
                 errors.append(f"m_offset hors de la semaine (0 à {MINUTES_PER_WEEK - 1}).")
         unknown = sorted({str(e.get("zone_id")) for e in timetable} - {str(i) for i in ids})
@@ -417,7 +435,9 @@ def schedule_to_api(schedule: Any) -> tuple[list[dict[str, Any]], list[dict[str,
         }
         for z in schedule.zones
     ]
-    timetable = [{"m_offset": t.m_offset, "zone_id": t.zone_id} for t in schedule.timetable]
+    timetable = dedupe_timetable(
+        {"m_offset": t.m_offset, "zone_id": t.zone_id} for t in schedule.timetable
+    )
     return zones, timetable
 
 
@@ -455,3 +475,18 @@ def build_request_params(encoding: str, fields: dict[str, Any]) -> dict[str, Any
     raise ScheduleValidationError(
         f"Encodage « {encoding} » inconnu (attendu : {', '.join(ENCODINGS)})."
     )
+
+
+def api_error(data: Any) -> str | None:
+    """Message d'erreur Netatmo, y compris quand status == "ok" mais body.error présent."""
+    if not isinstance(data, dict):
+        return f"réponse inattendue : {data}"
+    body = data.get("body")
+    error = data.get("error") or (body.get("error") if isinstance(body, dict) else None)
+    if error:
+        if isinstance(error, dict):
+            return f"{error.get('message', error)} (code {error.get('code', '?')})"
+        return str(error)
+    if data.get("status") != "ok":
+        return f"statut « {data.get('status')} »"
+    return None

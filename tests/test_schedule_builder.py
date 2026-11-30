@@ -135,7 +135,8 @@ def test_build_timetable_full_week():
         {"m_offset": 480, "zone_id": 3}, {"m_offset": 1050, "zone_id": 1},
         {"m_offset": 1350, "zone_id": 2}]
     assert {"m_offset": 4 * 1440 + 1350, "zone_id": 2} in timetable
-    assert timetable[-2:] == [{"m_offset": 6 * 1440, "zone_id": 1}, {"m_offset": 6 * 1440 + 1380, "zone_id": 2}]
+    # Samedi finit en Confort et dimanche commence en Confort : pas d'entrée dimanche 00:00
+    assert timetable[-2:] == [{"m_offset": 5 * 1440 + 480, "zone_id": 1}, {"m_offset": 6 * 1440 + 1380, "zone_id": 2}]
     sb.validate_schedule(zones, timetable, 12, 7)
 
 
@@ -237,3 +238,72 @@ def test_request_query_json():
 def test_request_unknown_encoding():
     with pytest.raises(ScheduleValidationError, match="Encodage"):
         sb.build_request_params("xml", FIELDS)
+
+
+# ---------------------------------------------------------------- déduplication (code 21)
+
+def _no_consecutive_duplicates(timetable):
+    return all(a["zone_id"] != b["zone_id"] for a, b in zip(timetable, timetable[1:]))
+
+
+def test_dedupe_day_junction():
+    zones = _zones()
+    timetable = sb.build_timetable(sb.parse_days({"tous": "00:00 Nuit, 07:00 Confort, 22:00 Nuit"}, sb.ZoneLookup(zones)))
+    assert _no_consecutive_duplicates(timetable)
+    # lundi 00:00 conservé, puis plus aucune entrée à minuit (Nuit continue)
+    assert timetable[0] == {"m_offset": 0, "zone_id": 2}
+    assert [e["m_offset"] for e in timetable if e["m_offset"] % 1440 == 0] == [0]
+    assert len(timetable) == 1 + 7 * 2
+    sb.validate_schedule(zones, timetable, 12, 7)
+
+
+def test_dedupe_sunday_monday_keeps_first_entry():
+    # Dimanche finit en Nuit et lundi 00:00 est Nuit : l'entrée m_offset 0 reste
+    timetable = sb.dedupe_timetable([
+        {"m_offset": 9960, "zone_id": 2}, {"m_offset": 0, "zone_id": 2},
+        {"m_offset": 420, "zone_id": 1}, {"m_offset": 420 + 60, "zone_id": 1}])
+    assert timetable == [{"m_offset": 0, "zone_id": 2}, {"m_offset": 420, "zone_id": 1},
+                         {"m_offset": 9960, "zone_id": 2}]
+
+
+def test_dedupe_partial_update():
+    base = [{"m_offset": 0, "zone_id": 2}, {"m_offset": 420, "zone_id": 1},
+            {"m_offset": 1320, "zone_id": 2}, {"m_offset": 1440 + 420, "zone_id": 1},
+            {"m_offset": 1440 + 1320, "zone_id": 2}]
+    lookup = sb.ZoneLookup(_zones())
+    # Lundi finit en Nuit : le mardi 00:00 Nuit figé est redondant et n'est pas envoyé
+    timetable = sb.build_timetable(sb.parse_days({"lundi": "00:00 Nuit, 06:00 Confort, 22:30 Nuit"}, lookup), base=base)
+    assert timetable == [{"m_offset": 0, "zone_id": 2}, {"m_offset": 360, "zone_id": 1},
+                         {"m_offset": 1350, "zone_id": 2}, {"m_offset": 1440 + 420, "zone_id": 1},
+                         {"m_offset": 1440 + 1320, "zone_id": 2}]
+    # Mardi remplacé en commençant par la zone de fin de lundi : 00:00 supprimé
+    timetable = sb.build_timetable(sb.parse_days({"mardi": "00:00 Nuit, 08:00 Éco, 21:00 Nuit"}, lookup), base=base)
+    assert _no_consecutive_duplicates(timetable)
+    assert {"m_offset": 1440, "zone_id": 2} not in timetable
+    assert {"m_offset": 1440 + 480, "zone_id": 3} in timetable
+
+
+def test_validate_rejects_consecutive_duplicates():
+    zones, timetable = _week()
+    bad = sorted(timetable + [{"m_offset": 1440, "zone_id": 2}], key=lambda e: e["m_offset"])
+    with pytest.raises(ScheduleValidationError, match="même zone"):
+        sb.validate_schedule(zones, bad, 12, 7)
+
+
+def test_schedule_to_api_dedupes():
+    ns = types.SimpleNamespace
+    sched = ns(zones=[], timetable=[ns(m_offset=0, zone_id=1), ns(m_offset=1440, zone_id=1), ns(m_offset=1500, zone_id=0)])
+    assert sb.schedule_to_api(sched)[1] == [{"m_offset": 0, "zone_id": 1}, {"m_offset": 1500, "zone_id": 0}]
+
+
+# ---------------------------------------------------------------- réponse API
+
+def test_api_error_detection():
+    real = {"body": {"error": {"message": "two same consecutive zone_id in timetable", "code": 21}},
+            "status": "ok", "time_exec": 0.018}
+    assert sb.api_error(real) == "two same consecutive zone_id in timetable (code 21)"
+    assert sb.api_error({"error": {"message": "Invalid params", "code": 2}}) == "Invalid params (code 2)"
+    assert "statut" in sb.api_error({"status": "failed"})
+    assert sb.api_error("oops").startswith("réponse inattendue")
+    assert sb.api_error({"status": "ok", "body": {"schedule_id": "abc"}}) is None
+    assert sb.api_error({"status": "ok"}) is None

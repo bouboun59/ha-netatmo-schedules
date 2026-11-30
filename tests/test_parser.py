@@ -32,3 +32,13 @@ def test_current_and_wrap():
     segs = build_segments(TT, ZONES)
     cur, nxt = find_current(segs, 7 * 1440 - 1)
     assert cur["zone"] == "Nuit" and nxt["zone"] == "Confort" and nxt["start"] == 390
+
+
+def test_day_without_midnight_entry_inherits_previous_zone():
+    # Format Netatmo réel : pas d'entrée à 00:00 le mardi, la Nuit de lundi continue
+    tt = [{"zone_id": 1, "m_offset": 0}, {"zone_id": 0, "m_offset": 420}, {"zone_id": 1, "m_offset": 1320},
+          {"zone_id": 0, "m_offset": 1440 + 420}, {"zone_id": 1, "m_offset": 1440 + 1320}]
+    days = split_by_day(build_segments(tt, ZONES))
+    assert [(s["start"], s["end"], s["zone"]) for s in days["mardi"]] == [
+        ("00:00", "07:00", "Nuit"), ("07:00", "22:00", "Confort"), ("22:00", "24:00", "Nuit")]
+    assert [(s["start"], s["end"], s["zone"]) for s in days["mercredi"]] == [("00:00", "24:00", "Nuit")]

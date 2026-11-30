@@ -26,6 +26,7 @@ from .schedule_builder import (
     ENCODINGS,
     ScheduleValidationError,
     ZoneLookup,
+    api_error,
     apply_zone_changes,
     build_new_zones,
     build_request_params,
@@ -192,8 +193,9 @@ async def _post(home: Any, endpoint: str, fields: dict[str, Any], encoding: str)
         raise HomeAssistantError(f"Échec de l'appel Netatmo {endpoint} : {err}") from err
     _LOGGER.debug("Réponse %s : HTTP %s %s", endpoint, status, data)
     api_response = {"http_status": status, "body": data}
-    if not isinstance(data, dict) or data.get("status") != "ok":
-        raise HomeAssistantError(f"Netatmo a refusé la requête {endpoint} (HTTP {status}) : {data}")
+    if (error := api_error(data)) is not None:
+        _LOGGER.error("Netatmo a refusé %s (HTTP %s) : %s — réponse : %s", endpoint, status, error, data)
+        raise HomeAssistantError(f"Netatmo a refusé la requête {endpoint} : {error}. Réponse : {data}")
     return api_response
 
 
