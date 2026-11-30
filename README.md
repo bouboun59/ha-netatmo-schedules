@@ -31,6 +31,9 @@ type: custom:netatmo-schedule-card
 title: Chauffage
 # entity: sensor.plannings_netatmo_travail   # optionnel : un seul planning
 # show_activate: false                       # masque le bouton « Activer ce planning »
+# color_mode: zone                           # couleurs par type de zone (défaut : par consigne)
+# colors:                                    # couleur imposée pour une zone
+#   Nuit: "#5b7fd6"
 ```
 
 Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planning actif.
