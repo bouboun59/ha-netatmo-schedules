@@ -11,7 +11,8 @@ L'intégration Netatmo officielle n'expose que le nom des plannings ; celle-ci r
   - `days` : détail jour par jour (`lundi` … `dimanche`) avec `start`, `end`, `zone`, `temperature`
 - **une carte dashboard** `custom:netatmo-schedule-card` : grille de la semaine colorée par zone,
   onglets pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning »,
-  et **éditeur visuel** (v0.4.0) pour modifier créneaux et consignes depuis la carte.
+  et **éditeur visuel** (v0.4.0) pour modifier créneaux et consignes depuis la carte, et y ajouter
+  des zones (v0.4.1).
 - **une action** `netatmo_schedules.refresh` : force la relecture des plannings depuis le cloud
   (sinon l'intégration Netatmo les relit toutes les 3 h environ).
 - **des actions d'écriture** (v0.3.0) : `create_schedule`, `update_schedule`, `copy_schedule`
@@ -42,7 +43,7 @@ title: Chauffage
 
 Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planning actif.
 
-### Éditeur visuel (v0.4.0)
+### Éditeur visuel (v0.4.0, ajout de zones en v0.4.1)
 
 Le bouton **crayon** de l'en-tête modifie le planning affiché (onglet courant), directement
 dans la grille de la semaine. Option `editable: false` pour le masquer (ex. tablette murale
@@ -54,6 +55,18 @@ en lecture seule).
   celui de 00:00) et **Copier ce jour vers…** (cases lundi … dimanche).
 - **Zones (consignes)** : consigne de chaque zone de 7 à 30 °C, par pas de 0,5 ; si une zone a des
   consignes différentes selon les pièces, elles sont modifiables pièce par pièce.
+- **Ajouter une zone** (en bas du panneau « Zones ») : nom (obligatoire, unique dans le planning,
+  sans virgule ni point-virgule), type (Confort, Nuit, Éco, Confort+ ou **Personnalisé**, par
+  défaut) et consigne de 7 à 30 °C par pas de 0,5 (19 °C par défaut), appliquée à toutes les pièces.
+  Netatmo n'a pas de type « Confort++ » : une zone comme « Confort++ », « 21 » ou « Début aprem »
+  est une zone **Personnalisé** nommée librement. La zone apparaît aussitôt (marquée « nouvelle »,
+  avec sa propre couleur) dans le choix de zone des créneaux. À l'enregistrement, elle est envoyée
+  dans le **même appel** `update_schedule` que les jours modifiés :
+  `zones: [{zone: <nom>, type: perso|confort|nuit|eco|confort+, temperature}]` (l'action crée les
+  zones avant de lire les jours, qui peuvent donc l'utiliser). Une zone ajoutée et **pas encore
+  enregistrée** peut être supprimée (icône corbeille) si aucun créneau ne l'utilise. Les zones déjà
+  enregistrées sur Netatmo ne peuvent pas être supprimées depuis la carte : `update_schedule` ne
+  sait pas (encore) retirer une zone.
 - **Enregistrer sur Netatmo** (actif seulement s'il y a des modifications, signalées par
   « Modifications non enregistrées ») : la carte vérifie le planning (jours commençant à 00:00,
   heures croissantes, zones existantes, consignes 7–30 °C), demande confirmation, puis appelle
@@ -73,11 +86,11 @@ title: Test éditeur
 show_activate: false
 ```
 
-La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=0.4.0`) : après une
+La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=0.4.1`) : après une
 mise à jour de l'intégration et un redémarrage, le navigateur charge la nouvelle version (au besoin,
 vider le cache de l'appli mobile / de la tablette). Si vous aviez ajouté la carte vous-même comme
 ressource de tableau de bord, supprimez cette ressource : elle n'est pas nécessaire et peut rester
-en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 0.4.0`).
+en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 0.4.1`).
 
 ## Écrire des plannings (actions)
 
@@ -162,6 +175,14 @@ data:
   # away_temp: 13
   # hg_temp: 8
 ```
+
+Ajout de zone : avec un `type`, `zone` désigne une zone **par son nom** ; si aucune zone ne porte
+ce nom, elle est ajoutée (id = plus grand id + 1, dans l'ordre de la liste) et peut être utilisée
+dans `days` du même appel (les zones sont traitées avant les jours). Depuis la v0.4.1, un nom qui
+ne correspond qu'à un alias de type (« Jour », « eco »…) ou à un id (« 3 ») crée bien une nouvelle
+zone au lieu de modifier la zone existante ; le nom ne doit contenir ni virgule ni point-virgule.
+Exemple (testé) : `zones: [{zone: "Confort++", type: perso, temperature: 21}]` ajoute une zone
+Personnalisé « Confort++ » à 21 °C. Retirer une zone existante n'est pas possible avec cette action.
 
 ### `netatmo_schedules.copy_schedule`
 

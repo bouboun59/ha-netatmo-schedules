@@ -193,6 +193,10 @@ def build_new_zones(specs: list[dict[str, Any]], rooms: dict[str, str]) -> list[
         name = str(spec.get("name") or "").strip()
         if not name:
             raise ScheduleValidationError(f"Zone n°{idx + 1} : nom manquant.")
+        if re.search(r"[,;\n]", name):
+            raise ScheduleValidationError(
+                f"Zone « {name} » : le nom ne doit contenir ni virgule ni point-virgule."
+            )
         if normalize(name) in seen:
             raise ScheduleValidationError(f"Zone « {name} » définie deux fois.")
         seen.add(normalize(name))
@@ -210,6 +214,25 @@ def build_new_zones(specs: list[dict[str, Any]], rooms: dict[str, str]) -> list[
     return zones
 
 
+def _zone_id_by_name(zones: list[dict[str, Any]], name: str) -> int:
+    """Id de la zone dont le nom (brut ou affiché) correspond, sans alias de type ni id."""
+    key = normalize(name)
+    ids = {
+        z["id"]
+        for z in zones
+        if key in {normalize(z.get("name") or ""), normalize(zone_display_name(z))}
+    }
+    if len(ids) > 1:
+        raise _AmbiguousZone(f"Zone « {name} » ambiguë (plusieurs zones portent ce nom).")
+    if ids:
+        return next(iter(ids))
+    raise ScheduleValidationError(f"Zone « {name} » introuvable.")
+
+
+class _AmbiguousZone(ScheduleValidationError):
+    """Nom porté par plusieurs zones : ni modification ni ajout."""
+
+
 def apply_zone_changes(
     zones: list[dict[str, Any]], changes: list[dict[str, Any]], rooms: dict[str, str]
 ) -> list[dict[str, Any]]:
@@ -223,9 +246,15 @@ def apply_zone_changes(
         if key in (None, ""):
             raise ScheduleValidationError("Chaque changement de zone doit indiquer « zone ».")
         try:
-            zid = ZoneLookup(zones).resolve(key)
-        except ScheduleValidationError:
-            if "type" not in change:
+            if "type" in change and isinstance(key, str):
+                # Ajout possible : seule une zone portant déjà ce nom est modifiée.
+                # (Sinon « Jour », « eco » ou « 3 » désigneraient une zone existante
+                # par son type ou son id, et la nouvelle zone l'écraserait.)
+                zid = _zone_id_by_name(zones, key)
+            else:
+                zid = ZoneLookup(zones).resolve(key)
+        except ScheduleValidationError as err:
+            if "type" not in change or isinstance(err, _AmbiguousZone):
                 raise
             # Nouvelle zone
             new = build_new_zones(

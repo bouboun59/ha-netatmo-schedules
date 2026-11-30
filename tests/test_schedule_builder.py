@@ -307,3 +307,70 @@ def test_api_error_detection():
     assert sb.api_error("oops").startswith("réponse inattendue")
     assert sb.api_error({"status": "ok", "body": {"schedule_id": "abc"}}) is None
     assert sb.api_error({"status": "ok"}) is None
+
+
+# ---------------------------------------------------------------- ajout de zone (v0.4.1)
+
+def _existing():
+    """Planning existant façon Netatmo : un seul Confort, une seule Nuit, ids 0, 1, 3."""
+    zones = sb.build_new_zones(
+        [{"name": "Confort", "type": "confort", "temperature": 19},
+         {"name": "Nuit", "type": "nuit", "temperature": 16},
+         {"name": "21", "type": "perso", "temperature": 21}],
+        ROOMS,
+    )
+    zones[2]["id"] = 3
+    timetable = sb.build_timetable(sb.parse_days({"tous": "00:00 Nuit, 07:00 Confort, 22:00 Nuit"},
+                                                 sb.ZoneLookup(zones)))
+    return zones, timetable
+
+
+def test_new_zone_used_in_days_same_call():
+    """Comme update_schedule : zones d'abord, puis jours résolus avec les zones à jour."""
+    zones, timetable = _existing()
+    zones = sb.apply_zone_changes(
+        zones, [{"zone": "Confort++", "type": "perso", "temperature": 21.5}], ROOMS)
+    new = zones[-1]
+    assert (new["id"], new["name"], new["type"]) == (4, "Confort++", 4)
+    assert [r["therm_setpoint_temperature"] for r in new["rooms"]] == [21.5, 21.5]
+    programs = sb.parse_days({"mercredi": "00:00 Nuit, 06:00 Confort++, 08:00 Confort, 22:00 Nuit"},
+                             sb.ZoneLookup(zones))
+    timetable = sb.build_timetable(programs, base=timetable)
+    sb.validate_schedule(zones, timetable, 12, 7)
+    assert {"m_offset": 2 * 1440 + 360, "zone_id": 4} in timetable
+    # Plusieurs zones ajoutées : ids consécutifs, dans l'ordre de la liste
+    zones2 = sb.apply_zone_changes(
+        _existing()[0],
+        [{"zone": "A", "type": "eco", "temperature": 17}, {"zone": "B", "type": "perso", "temperature": 18}],
+        ROOMS)
+    assert [(z["id"], z["name"]) for z in zones2[-2:]] == [(4, "A"), (5, "B")]
+
+
+def test_new_zone_does_not_hijack_existing_by_alias_or_id():
+    zones, _ = _existing()
+    # « Jour » = alias du type Confort, « 1 » = id de Nuit : ce sont bien des ajouts
+    out = sb.apply_zone_changes(
+        zones,
+        [{"zone": "Jour", "type": "perso", "temperature": 20},
+         {"zone": "1", "type": "perso", "temperature": 18}],
+        ROOMS)
+    assert [(z["id"], z["name"], z["type"]) for z in out] == [
+        (0, "Confort", 0), (1, "Nuit", 1), (3, "21", 4), (4, "Jour", 4), (5, "1", 4)]
+    assert out[0]["rooms"][0]["therm_setpoint_temperature"] == 19
+    # Une zone portant déjà ce nom est modifiée, pas dupliquée
+    out = sb.apply_zone_changes(zones, [{"zone": "21", "type": "perso", "temperature": 22}], ROOMS)
+    assert len(out) == 3 and out[2]["rooms"][0]["therm_setpoint_temperature"] == 22
+    # Modification sans type : alias de type toujours accepté
+    out = sb.apply_zone_changes(zones, [{"zone": "jour", "temperature": 20}], ROOMS)
+    assert out[0]["rooms"][0]["therm_setpoint_temperature"] == 20
+
+
+def test_new_zone_name_rules():
+    zones, _ = _existing()
+    with pytest.raises(ScheduleValidationError, match="ni virgule"):
+        sb.apply_zone_changes(zones, [{"zone": "Matin, tôt", "type": "perso", "temperature": 19}], ROOMS)
+    with pytest.raises(ScheduleValidationError, match="hors limites"):
+        sb.apply_zone_changes(zones, [{"zone": "Chaud", "type": "perso", "temperature": 31}], ROOMS)
+    dup = zones + [dict(zones[2], id=7)]
+    with pytest.raises(ScheduleValidationError, match="ambiguë"):
+        sb.apply_zone_changes(dup, [{"zone": "21", "type": "perso", "temperature": 19}], ROOMS)

@@ -12,7 +12,7 @@
  *   Nuit: "#5b7fd6"
  */
 
-const CARD_VERSION = "0.4.0"; // = VERSION de const.py (URL de la ressource ?v=…)
+const CARD_VERSION = "0.4.1"; // = VERSION de const.py (URL de la ressource ?v=…)
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 const DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MIN_TEMP = 7;
@@ -40,6 +40,21 @@ const ZONE_COLORS = {
   away: "#94a3b8",
   frost_guard: "#7fb6d9",
 };
+
+// Types proposés pour une nouvelle zone : clé (attribut `type`), libellé, valeur pour l'action
+const NEW_ZONE_TYPES = [
+  { key: "comfort", label: "Confort", service: "confort" },
+  { key: "night", label: "Nuit", service: "nuit" },
+  { key: "eco", label: "Éco", service: "eco" },
+  { key: "comfort_plus", label: "Confort+", service: "confort+" },
+  { key: "custom", label: "Personnalisé", service: "perso" },
+];
+const NEW_ZONE_DEFAULT_TYPE = "custom";
+const NEW_ZONE_DEFAULT_TEMP = 19;
+// Couleurs des zones ajoutées (distinctes du dégradé des consignes et de la palette par type)
+const NEW_ZONE_COLORS = ["#14b8a6", "#a855f7", "#84cc16", "#eab308", "#0ea5e9", "#f43f5e", "#64748b", "#c2410c"];
+// Noms Netatmo par défaut (anglais) des zones affichées en français : réservés aussi
+const DEFAULT_NAMES_EN = { confort: "comfort", "confort+": "comfort+", nuit: "night", eco: "eco" };
 
 const lerp = (a, b, t) => Math.round(a + (b - a) * t);
 const tempColor = (t, shade = 0) => {
@@ -221,6 +236,79 @@ function copyDay(days, from, targets) {
   return out;
 }
 
+/* ---------------- zones ajoutées ---------------- */
+
+/** Noms normalisés déjà pris par une zone (nom affiché + nom Netatmo par défaut). */
+function zoneNameKeys(zone) {
+  const n = norm(zone.name);
+  return DEFAULT_NAMES_EN[n] ? [n, norm(DEFAULT_NAMES_EN[n])] : [n];
+}
+
+/** Erreur (français) pour le nom d'une nouvelle zone, ou null s'il est valable. */
+function zoneNameError(zones, name, exceptId = null) {
+  const n = String(name ?? "").trim();
+  if (!n) return "Le nom de la zone est obligatoire.";
+  if (/[,;\n]/.test(n)) return "Le nom de la zone ne doit pas contenir de virgule (ni de point-virgule).";
+  if (!norm(n)) return "Le nom de la zone doit contenir au moins une lettre ou un chiffre.";
+  const dup = (zones || []).find((z) => !sameId(z.id, exceptId) && zoneNameKeys(z).includes(norm(n)));
+  if (dup) return `Une zone « ${dup.name} » existe déjà dans ce planning.`;
+  return null;
+}
+
+/** Erreur (français) pour la consigne d'une nouvelle zone, ou null. */
+function zoneTempError(value) {
+  const t = Number(value);
+  if (value === null || value === undefined || String(value).trim() === "" || isNaN(t)) return "La consigne doit être un nombre.";
+  if (t < MIN_TEMP || t > MAX_TEMP) return `La consigne doit être comprise entre ${MIN_TEMP} et ${MAX_TEMP} °C.`;
+  if (Math.abs(t * 2 - Math.round(t * 2)) > 1e-9) return "La consigne se règle par pas de 0,5 °C.";
+  return null;
+}
+
+/** Id que Netatmo donnera à la prochaine zone ajoutée (même règle que l'action : max + 1). */
+function nextZoneId(zones) {
+  const ids = (zones || []).map((z) => Number(z.id)).filter((n) => Number.isFinite(n));
+  return (ids.length ? Math.max(...ids) : -1) + 1;
+}
+
+/**
+ * Ajoute une zone (non enregistrée) : {name, type, temperature} -> {zones, zone} ou {error}.
+ * Les pièces sont celles des zones existantes, toutes à la même consigne.
+ */
+function addZone(zones, spec) {
+  const name = String(spec?.name ?? "").trim();
+  const type = spec?.type ?? NEW_ZONE_DEFAULT_TYPE;
+  const temperature = spec?.temperature ?? NEW_ZONE_DEFAULT_TEMP;
+  const error =
+    zoneNameError(zones, name) ||
+    (NEW_ZONE_TYPES.some((t) => t.key === type) ? null : `Type de zone « ${type} » inconnu.`) ||
+    zoneTempError(temperature);
+  if (error) return { error };
+  const rooms = [];
+  for (const z of zones || []) for (const r of z.rooms || []) if (!rooms.some((x) => sameId(x.id, r.id))) rooms.push({ id: r.id, name: r.name });
+  const usedColors = (zones || []).map((z) => z.color).filter(Boolean);
+  const color = NEW_ZONE_COLORS.find((c) => !usedColors.includes(c)) || NEW_ZONE_COLORS[usedColors.length % NEW_ZONE_COLORS.length];
+  const t = Number(temperature);
+  const zone = { id: nextZoneId(zones), name, type, temperature: t, rooms: rooms.map((r) => ({ ...r, temperature: t })), uniform: true, isNew: true, color };
+  return { zones: [...clone(zones || []), zone], zone };
+}
+
+/** Supprime une zone ajoutée non enregistrée ; refusé si elle est utilisée ou déjà sur Netatmo. */
+function removeZone(zones, days, id) {
+  const zone = (zones || []).find((z) => sameId(z.id, id));
+  if (!zone) return { error: `Zone « ${id} » introuvable.` };
+  if (!zone.isNew) return { error: `La zone « ${zone.name} » est enregistrée sur Netatmo : elle ne peut pas être supprimée depuis la carte.` };
+  const usedIn = DAYS.filter((d) => ((days && days[d]) || []).some((s) => sameId(s.zone, id)));
+  if (usedIn.length) return { error: `La zone « ${zone.name} » est utilisée (${usedIn.map(cap).join(", ")}) : changez d'abord ces créneaux.` };
+  const rest = clone(zones.filter((z) => !sameId(z.id, id)));
+  // Les zones ajoutées après celle-ci reprennent les ids suivants (comme Netatmo les attribuera)
+  const remap = {};
+  let next = nextZoneId(rest.filter((z) => !z.isNew));
+  for (const z of rest) if (z.isNew) { remap[String(z.id)] = next; z.id = next++; }
+  const newDays = clone(days || {});
+  for (const d of Object.keys(newDays)) for (const s of newDays[d]) if (remap[String(s.zone)] !== undefined) s.zone = remap[String(s.zone)];
+  return { zones: rest, days: newDays };
+}
+
 /** Validation avant envoi (mêmes règles que l'action) ; renvoie la liste des erreurs en français. */
 function validateEdit(days, zones) {
   const errors = [];
@@ -251,6 +339,10 @@ function validateEdit(days, zones) {
   };
   for (const z of zones) {
     const what = `Zone « ${z.name} »`;
+    if (z.isNew) {
+      const nameErr = zoneNameError(zones, z.name, z.id);
+      if (nameErr) errors.push(`${what} : ${nameErr}`);
+    }
     if (z.uniform || !z.rooms.length) checkTemp(z.temperature, what);
     else for (const r of z.rooms) checkTemp(r.temperature, `${what}, pièce ${r.name}`);
   }
@@ -288,10 +380,22 @@ function changedZones(origZones, zones) {
   return out;
 }
 
+/** Zones ajoutées -> [{zone: nom, type: <type de l'action>, temperature}], dans l'ordre d'ajout. */
+function newZonesPayload(zones) {
+  return (zones || [])
+    .filter((z) => z.isNew)
+    .map((z) => ({
+      zone: String(z.name).trim(),
+      type: (NEW_ZONE_TYPES.find((t) => t.key === z.type) || NEW_ZONE_TYPES[NEW_ZONE_TYPES.length - 1]).service,
+      temperature: Number(z.temperature),
+    }));
+}
+
 /** Données de l'action update_schedule, ou null si rien n'a changé. */
 function buildPayload(scheduleId, orig, edit) {
   const days = changedDays(orig.days, edit.days, edit.zones);
-  const zones = changedZones(orig.zones, edit.zones);
+  // Zones ajoutées d'abord : l'action les crée avant de lire les jours qui les utilisent
+  const zones = [...newZonesPayload(edit.zones), ...changedZones(orig.zones, edit.zones)];
   if (!Object.keys(days).length && !zones.length) return null;
   const data = { schedule: scheduleId };
   if (Object.keys(days).length) data.days = days;
@@ -323,6 +427,13 @@ const EditorLogic = {
   changedZones,
   buildPayload,
   roundHalf,
+  NEW_ZONE_TYPES,
+  zoneNameError,
+  zoneTempError,
+  nextZoneId,
+  addZone,
+  removeZone,
+  newZonesPayload,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = EditorLogic;
 
@@ -415,6 +526,7 @@ class NetatmoScheduleCard extends BaseElement {
   }
 
   _zoneColor(zone) {
+    if (zone && zone.color && !(this._config.colors || {})[zone.name]) return zone.color;
     return zone ? this._color(zone.name, zone.type, zone.temperature) : tempColor(null);
   }
 
@@ -432,6 +544,7 @@ class NetatmoScheduleCard extends BaseElement {
       zones,
       sel: null, // {day, idx}
       copyTargets: [],
+      adding: null, // {name, type, temperature, error} : formulaire « Ajouter une zone »
       errors: [],
       confirm: false,
       saving: false,
@@ -647,7 +760,9 @@ class NetatmoScheduleCard extends BaseElement {
       .map(
         (z) =>
           `<button class="zbtn ${sameId(z.id, seg.zone) ? "on" : ""}" data-zone="${esc(z.id)}" aria-pressed="${sameId(z.id, seg.zone)}">
-             <span class="sw" style="background:${this._zoneColor(z)}"></span>${esc(z.name)}<span class="t">${fmtTemp(z.temperature)}</span></button>`
+             <span class="sw" style="background:${this._zoneColor(z)}"></span>${esc(z.name)}<span class="t">${fmtTemp(z.temperature)}</span>${
+               z.isNew ? '<span class="new">nouvelle</span>' : ""
+             }</button>`
       )
       .join("");
     const startCtl =
@@ -698,9 +813,15 @@ class NetatmoScheduleCard extends BaseElement {
       </div>`;
     const rows = ed.zones
       .map((z) => {
-        const head = `<span class="sw" style="background:${this._zoneColor(z)}"></span><span class="zname">${esc(z.name)}</span>`;
+        const typeLabel = z.isNew ? (NEW_ZONE_TYPES.find((t) => t.key === z.type) || {}).label : "";
+        const head = `<span class="sw" style="background:${this._zoneColor(z)}"></span><span class="zname">${esc(z.name)}${
+          z.isNew ? ` <span class="new">nouvelle · ${esc(typeLabel)}</span>` : ""
+        }</span>`;
+        const del = z.isNew
+          ? `<button class="icon-btn zdel" data-zid="${esc(z.id)}" title="Supprimer la zone" aria-label="Supprimer la zone ${esc(z.name)}"><ha-icon icon="mdi:delete-outline"></ha-icon></button>`
+          : "";
         if (z.uniform || !z.rooms.length) {
-          return `<div class="zrow">${head}${stepper(z.temperature, `data-zid="${esc(z.id)}"`, `Consigne ${z.name}`)}</div>`;
+          return `<div class="zrow">${head}${stepper(z.temperature, `data-zid="${esc(z.id)}"`, `Consigne ${z.name}`)}${del}</div>`;
         }
         const rooms = z.rooms
           .map(
@@ -715,7 +836,28 @@ class NetatmoScheduleCard extends BaseElement {
         return `<div class="zrow">${head}<span class="per-room">consignes par pièce</span></div>${rooms}`;
       })
       .join("");
-    return `<details class="panel zones-panel"><summary>Zones (consignes)</summary>${rows}</details>`;
+    const ad = ed.adding;
+    const add = ad
+      ? `<div class="add-zone" role="group" aria-label="Nouvelle zone">
+           <div class="lbl">Nouvelle zone</div>
+           <label class="field"><span>Nom</span><input class="nz-name" type="text" maxlength="40" value="${esc(ad.name)}" placeholder="ex. Confort++" aria-invalid="${!!ad.error}"></label>
+           <label class="field"><span>Type</span><select class="nz-type">${NEW_ZONE_TYPES.map(
+             (t) => `<option value="${t.key}" ${t.key === ad.type ? "selected" : ""}>${t.label}</option>`
+           ).join("")}</select></label>
+           <label class="field"><span>Consigne</span><span class="stepper">
+             <button class="icon-btn nz-step" data-delta="-0.5" aria-label="Consigne −0,5">−</button>
+             <input class="nz-temp" type="number" inputmode="decimal" min="${MIN_TEMP}" max="${MAX_TEMP}" step="0.5" value="${esc(ad.temperature)}" aria-label="Consigne de la nouvelle zone">
+             <span class="unit">°C</span>
+             <button class="icon-btn nz-step" data-delta="0.5" aria-label="Consigne +0,5">+</button>
+           </span></label>
+           ${ad.error ? `<div class="field-err" role="alert">${esc(ad.error)}</div>` : ""}
+           <div class="btns">
+             <button class="btn nz-cancel">Annuler</button>
+             <button class="btn primary nz-ok"><ha-icon icon="mdi:plus"></ha-icon>Ajouter</button>
+           </div>
+         </div>`
+      : `<div class="btns"><button class="btn add-zone-btn"><ha-icon icon="mdi:plus"></ha-icon>Ajouter une zone</button></div>`;
+    return `<details class="panel zones-panel"><summary>Zones (consignes)</summary>${rows}${add}</details>`;
   }
 
   _actionsBar() {
@@ -835,7 +977,70 @@ class NetatmoScheduleCard extends BaseElement {
       const base = input.value === "" ? 19 : Number(input.value);
       setTemp(b, base + Number(b.dataset.delta));
     });
-    on(".stepper input", "change", (i) => setTemp(i, i.value));
+    on(".stepper input[data-zid]", "change", (i) => setTemp(i, i.value));
+
+    // Ajout / suppression de zone
+    const readAdding = () => {
+      const ad = ed.adding;
+      if (!ad) return;
+      const n = root.querySelector(".nz-name");
+      const t = root.querySelector(".nz-type");
+      const v = root.querySelector(".nz-temp");
+      if (n) ad.name = n.value;
+      if (t) ad.type = t.value;
+      if (v) ad.temperature = v.value;
+    };
+    on(".add-zone-btn", "click", () => {
+      ed.adding = { name: "", type: NEW_ZONE_DEFAULT_TYPE, temperature: NEW_ZONE_DEFAULT_TEMP, error: null };
+      this._zonesOpen = true;
+      this._refresh();
+      const n = root.querySelector(".nz-name");
+      if (n) n.focus();
+    });
+    on(".nz-step", "click", (b) => {
+      readAdding();
+      const cur = ed.adding.temperature === "" || isNaN(Number(ed.adding.temperature)) ? NEW_ZONE_DEFAULT_TEMP : Number(ed.adding.temperature);
+      ed.adding.temperature = Math.min(MAX_TEMP, Math.max(MIN_TEMP, roundHalf(cur + Number(b.dataset.delta))));
+      this._refresh();
+    });
+    on(".nz-cancel", "click", () => {
+      ed.adding = null;
+      this._refresh();
+    });
+    const submitZone = () => {
+      readAdding();
+      const ad = ed.adding;
+      const res = addZone(ed.zones, { name: ad.name, type: ad.type, temperature: ad.temperature === "" ? null : Number(ad.temperature) });
+      if (res.error) {
+        ad.error = res.error;
+        this._refresh();
+        const n = root.querySelector(".nz-name");
+        if (n && /nom/i.test(res.error)) n.focus();
+        return;
+      }
+      this._touch();
+      ed.zones = res.zones;
+      ed.adding = null;
+      this._refresh();
+    };
+    on(".nz-ok", "click", submitZone);
+    on(".nz-name", "keydown", (i, e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitZone();
+      }
+    });
+    on(".zdel", "click", (b) => {
+      const res = removeZone(ed.zones, ed.days, b.dataset.zid);
+      this._touch();
+      if (res.error) {
+        ed.errors = [res.error];
+      } else {
+        ed.zones = res.zones;
+        ed.days = res.days;
+      }
+      this._refresh();
+    });
     const zp = root.querySelector(".zones-panel");
     if (zp) {
       if (this._zonesOpen) zp.open = true;
@@ -943,7 +1148,15 @@ const STYLE = `
   .stepper { display: inline-flex; align-items: center; gap: 4px; }
   .stepper input { width: 64px; text-align: center; }
   .stepper .unit { font-size: .85em; color: var(--secondary-text-color); }
-  .step { font-size: 1.3em; border: 1px solid var(--divider-color); }
+  .step, .nz-step { font-size: 1.3em; border: 1px solid var(--divider-color); }
+  .new { font-size: .75em; font-weight: 500; color: var(--primary-color); margin-left: 4px; }
+  .add-zone { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--divider-color); display: flex; flex-direction: column; gap: 8px; }
+  .field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .field > span:first-child { min-width: 72px; font-size: .85em; color: var(--secondary-text-color); }
+  .field input[type=text] { flex: 1; min-width: 140px; min-height: 40px; border-radius: 8px; border: 1px solid var(--divider-color);
+          padding: 0 10px; background: var(--card-background-color, transparent); color: var(--primary-text-color); font: inherit; }
+  .field input[aria-invalid=true] { border-color: var(--error-color, #db4437); }
+  .field-err { color: var(--error-color, #db4437); font-size: .85em; }
   .errors { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: .9em;
             color: var(--error-color, #db4437); background: rgba(219,68,55,.08); border: 1px solid var(--error-color, #db4437); }
   .confirm { margin-top: 12px; padding: 12px; border-radius: 10px; border: 1px solid var(--primary-color); }

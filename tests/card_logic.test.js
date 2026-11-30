@@ -152,3 +152,116 @@ test("arrondi au demi-degré", () => {
   assert.equal(L.roundHalf(19.3), 19.5);
   assert.equal(L.roundHalf("18.2"), 18);
 });
+
+/* ---------------- v0.4.1 : ajout de zone ---------------- */
+
+test("nom de nouvelle zone : obligatoire, unique, sans virgule", () => {
+  const { zones } = setup();
+  assert.equal(L.zoneNameError(zones, ""), "Le nom de la zone est obligatoire.");
+  assert.equal(L.zoneNameError(zones, "   "), "Le nom de la zone est obligatoire.");
+  assert.equal(L.zoneNameError(zones, "Matin, tôt"), "Le nom de la zone ne doit pas contenir de virgule (ni de point-virgule).");
+  assert.match(L.zoneNameError(zones, "a;b"), /virgule/);
+  assert.equal(L.zoneNameError(zones, "nuit"), "Une zone « Nuit » existe déjà dans ce planning.");
+  assert.equal(L.zoneNameError(zones, " ECO "), "Une zone « Éco » existe déjà dans ce planning.");
+  assert.equal(L.zoneNameError(zones, "Comfort"), "Une zone « Confort » existe déjà dans ce planning.", "nom Netatmo par défaut");
+  assert.match(L.zoneNameError(zones, "!!"), /lettre ou un chiffre/);
+  assert.equal(L.zoneNameError(zones, "Confort++"), null);
+  assert.equal(L.zoneNameError(zones, "21"), null);
+});
+
+test("consigne de nouvelle zone : 7–30 °C, pas de 0,5", () => {
+  assert.equal(L.zoneTempError(19), null);
+  assert.equal(L.zoneTempError("21.5"), null);
+  assert.match(L.zoneTempError(6.5), /entre 7 et 30/);
+  assert.match(L.zoneTempError(30.5), /entre 7 et 30/);
+  assert.match(L.zoneTempError(19.3), /pas de 0,5/);
+  assert.match(L.zoneTempError(""), /nombre/);
+  assert.match(L.zoneTempError(null), /nombre/);
+});
+
+test("ajout : valeurs par défaut, id, couleur distincte, toutes les pièces", () => {
+  const { zones } = setup();
+  assert.equal(L.nextZoneId(zones), 6);
+  const res = L.addZone(zones, { name: " Confort++ " });
+  assert.equal(res.error, undefined);
+  const z = res.zone;
+  assert.deepEqual(
+    { id: z.id, name: z.name, type: z.type, temperature: z.temperature, isNew: z.isNew, uniform: z.uniform },
+    { id: 6, name: "Confort++", type: "custom", temperature: 19, isNew: true, uniform: true }
+  );
+  assert.deepEqual(z.rooms, [{ id: "r1", name: "Salon", temperature: 19 }, { id: "r2", name: "Chambre", temperature: 19 }]);
+  assert.equal(res.zones.length, 4);
+  assert.equal(zones.length, 3, "zones d'origine intactes");
+  const res2 = L.addZone(res.zones, { name: "Sieste", type: "eco", temperature: 18.5 });
+  assert.equal(res2.zone.id, 7);
+  assert.ok(res2.zone.color && res2.zone.color !== z.color, "couleurs distinctes");
+  assert.equal(L.addZone(res2.zones, { name: "sieste" }).error, "Une zone « Sieste » existe déjà dans ce planning.");
+  assert.match(L.addZone(zones, { name: "X", temperature: 31 }).error, /entre 7 et 30/);
+  assert.match(L.addZone(zones, { name: "X", type: "away" }).error, /inconnu/);
+  // Les 5 types proposés et leur valeur pour l'action
+  assert.deepEqual(L.NEW_ZONE_TYPES.map((t) => [t.label, t.service]), [
+    ["Confort", "confort"], ["Nuit", "nuit"], ["Éco", "eco"], ["Confort+", "confort+"], ["Personnalisé", "perso"],
+  ]);
+});
+
+test("nouvelle zone utilisée dans un créneau : envoyée avec les jours dans le même appel", () => {
+  const s = setup();
+  const res = L.addZone(s.zones, { name: "Confort++", type: "custom", temperature: 21 });
+  s.zones = res.zones;
+  assert.equal(L.buildPayload("sched123", s.orig, s) !== null, true, "zone seule = modification");
+  assert.deepEqual(L.buildPayload("sched123", s.orig, s), {
+    schedule: "sched123",
+    zones: [{ zone: "Confort++", type: "perso", temperature: 21 }],
+  });
+  s.days.mercredi = L.setSlotZone(s.days.mercredi, 1, res.zone.id);
+  s.zones[0].temperature = 20;
+  s.zones[0].rooms.forEach((r) => (r.temperature = 20));
+  assert.deepEqual(L.validateEdit(s.days, s.zones), []);
+  assert.deepEqual(L.buildPayload("sched123", s.orig, s), {
+    schedule: "sched123",
+    days: { mercredi: "00:00 Nuit, 06:30 Confort++, 22:30 Nuit" },
+    zones: [
+      { zone: "Confort++", type: "perso", temperature: 21 },
+      { zone: 0, temperature: 20 },
+    ],
+  });
+  // Texte du jour relu avec la nouvelle zone
+  assert.deepEqual(L.textToDay("00:00 Nuit, 06:30 confort++, 22:30 Nuit", s.zones), s.days.mercredi);
+  // Nom numérique : désignée par l'id que Netatmo lui donnera
+  const r2 = L.addZone(s.zones, { name: "22", type: "comfort_plus", temperature: 22 });
+  s.zones = r2.zones;
+  s.days.jeudi = L.setSlotZone(s.days.jeudi, 1, r2.zone.id);
+  const p = L.buildPayload("sched123", s.orig, s);
+  assert.equal(p.days.jeudi, "00:00 Nuit, 06:30 7, 22:30 Nuit");
+  assert.deepEqual(p.zones.slice(0, 2), [
+    { zone: "Confort++", type: "perso", temperature: 21 },
+    { zone: "22", type: "confort+", temperature: 22 },
+  ]);
+});
+
+test("suppression : seulement une zone ajoutée et inutilisée", () => {
+  const s = setup();
+  const a = L.addZone(s.zones, { name: "A" });
+  const b = L.addZone(a.zones, { name: "B" });
+  s.zones = b.zones;
+  s.days.lundi = L.setSlotZone(s.days.lundi, 1, b.zone.id);
+  assert.match(L.removeZone(s.zones, s.days, 0).error, /enregistrée sur Netatmo/);
+  assert.match(L.removeZone(s.zones, s.days, b.zone.id).error, /utilisée \(Lundi\)/);
+  // A supprimée : B reprend l'id 6 (celui que Netatmo lui donnera), créneaux suivis
+  const r = L.removeZone(s.zones, s.days, a.zone.id);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.zones.map((z) => [z.id, z.name]), [[0, "Confort"], [1, "Nuit"], [5, "Éco"], [6, "B"]]);
+  assert.equal(r.days.lundi[1].zone, 6);
+  // puis B, une fois libérée
+  r.days.lundi = L.setSlotZone(r.days.lundi, 1, 0);
+  const r2 = L.removeZone(r.zones, r.days, 6);
+  assert.equal(r2.zones.length, 3);
+  assert.equal(L.buildPayload("sched123", s.orig, { days: r2.days, zones: r2.zones }), null);
+});
+
+test("validation : nom d'une zone ajoutée en double refusé à l'enregistrement", () => {
+  const s = setup();
+  const res = L.addZone(s.zones, { name: "Matin" });
+  res.zones[3].name = "nuit";
+  assert.ok(L.validateEdit(s.days, res.zones).includes("Zone « nuit » : Une zone « Nuit » existe déjà dans ce planning."));
+});
