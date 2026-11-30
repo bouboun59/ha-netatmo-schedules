@@ -34,7 +34,11 @@ def get_netatmo_data_handlers(hass: HomeAssistant) -> list[Any]:
         handler = None
         runtime = getattr(entry, "runtime_data", None)
         if runtime is not None:
-            handler = getattr(runtime, "data_handler", None)
+            # HA ≥ 2026.x : runtime_data est directement le NetatmoDataHandler
+            if getattr(runtime, "account", None) is not None:
+                handler = runtime
+            else:
+                handler = getattr(runtime, "data_handler", None)
             if handler is None and isinstance(runtime, dict):
                 handler = runtime.get(NETATMO_DATA_HANDLER)
         if handler is None:

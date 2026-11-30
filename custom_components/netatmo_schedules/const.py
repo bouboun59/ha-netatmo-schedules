@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "netatmo_schedules"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 NETATMO_DOMAIN = "netatmo"
 NETATMO_DATA_HANDLER = "netatmo_data_handler"
 NETATMO_ACCOUNT_PUBLISHER = "account"
