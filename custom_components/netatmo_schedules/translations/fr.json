@@ -15,6 +15,80 @@
     "refresh": {
       "name": "Rafraîchir les plannings",
       "description": "Demande à l'intégration Netatmo de relire les plannings depuis le cloud (après une modification dans l'appli Netatmo)."
+    },
+    "create_schedule": {
+      "name": "Créer un planning",
+      "description": "Crée un nouveau planning de chauffage Netatmo (il n'est pas activé).",
+      "fields": {
+        "name": {
+          "name": "Nom",
+          "description": "Nom du nouveau planning."
+        },
+        "zones": {
+          "name": "Zones",
+          "description": "Liste de zones : name, type (confort, nuit, eco, confort+, perso), temperature (°C, toutes les pièces) et rooms optionnel ({pièce: °C}). Il faut au moins une zone confort et une zone nuit."
+        },
+        "days": {
+          "name": "Jours",
+          "description": "Créneaux par jour : {lundi: \"00:00 Nuit, 06:00 Confort, 22:30 Nuit\", …}. Chaque jour commence à 00:00. Plages acceptées : lundi-vendredi, samedi-dimanche, tous ; noms anglais acceptés."
+        },
+        "away_temp": {
+          "name": "Consigne absent",
+          "description": "Température en mode absent (7 à 30 °C)."
+        },
+        "hg_temp": {
+          "name": "Consigne hors-gel",
+          "description": "Température en mode hors-gel (7 à 30 °C)."
+        },
+        "home_id": {
+          "name": "Logement",
+          "description": "Identifiant ou nom du logement Netatmo (seulement s'il y en a plusieurs)."
+        }
+      }
+    },
+    "update_schedule": {
+      "name": "Modifier un planning",
+      "description": "Modifie un planning existant : consignes des zones et/ou créneaux d'un ou plusieurs jours. Le reste est conservé.",
+      "fields": {
+        "schedule": {
+          "name": "Planning",
+          "description": "Nom ou identifiant du planning."
+        },
+        "new_name": {
+          "name": "Nouveau nom",
+          "description": "Renomme le planning (optionnel)."
+        },
+        "zones": {
+          "name": "Zones",
+          "description": "Changements de zones : [{zone: \"Confort\", temperature: 20, rooms: {Chambre: 18}, name: \"Nouveau nom\"}]. Une zone inconnue avec un « type » est ajoutée."
+        },
+        "days": {
+          "name": "Jours",
+          "description": "Jours à remplacer : {mercredi: \"00:00 Nuit, 07:00 Confort, 22:00 Nuit\"}. Les autres jours sont conservés."
+        },
+        "away_temp": {
+          "name": "Consigne absent",
+          "description": "Nouvelle température en mode absent."
+        },
+        "hg_temp": {
+          "name": "Consigne hors-gel",
+          "description": "Nouvelle température en mode hors-gel."
+        }
+      }
+    },
+    "copy_schedule": {
+      "name": "Copier un planning",
+      "description": "Duplique un planning existant sous un nouveau nom.",
+      "fields": {
+        "source": {
+          "name": "Planning source",
+          "description": "Nom ou identifiant du planning à copier."
+        },
+        "new_name": {
+          "name": "Nouveau nom",
+          "description": "Nom de la copie."
+        }
+      }
     }
   }
 }

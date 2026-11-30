@@ -15,6 +15,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import CARD_FILENAME, CARD_URL, DOMAIN, SERVICE_REFRESH, VERSION
 from .coordinator import NetatmoSchedulesCoordinator
+from .services import async_register_services
 
 PLATFORMS = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -41,6 +42,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             await coordinator.async_request_refresh()
 
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, _refresh)
+    async_register_services(hass)
     return True
 
 

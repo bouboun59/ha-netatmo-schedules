@@ -1,0 +1,210 @@
+"""Tests de la construction / validation des plannings à écrire (sans Home Assistant)."""
+import importlib
+import pathlib
+import sys
+import types
+
+import pytest
+
+BASE = pathlib.Path(__file__).parents[1] / "custom_components" / "netatmo_schedules"
+if "nsched" not in sys.modules:
+    pkg = types.ModuleType("nsched")
+    pkg.__path__ = [str(BASE)]
+    sys.modules["nsched"] = pkg
+sb = importlib.import_module("nsched.schedule_builder")
+ScheduleValidationError = sb.ScheduleValidationError
+
+ROOMS = {"r1": "Salon", "r2": "Chambre"}
+SPECS = [
+    {"name": "Confort+", "type": "confort+", "temperature": 21},
+    {"name": "Confort", "type": "confort", "temperature": 19.5},
+    {"name": "Nuit", "type": "nuit", "temperature": 16, "rooms": {"chambre": 15}},
+    {"name": "Éco", "type": "eco", "temperature": 17},
+]
+WEEK = {
+    "lundi-vendredi": "00:00 Nuit, 06:00 Confort+, 08:00 Éco, 17:30 confort, 22:30 Nuit",
+    "samedi": "00:00 Nuit, 08:00 Confort",
+    "Sunday": ["00:00 Confort", "23:00 nuit"],
+}
+
+
+def _zones():
+    return sb.build_new_zones(SPECS, ROOMS)
+
+
+def _week():
+    zones = _zones()
+    return zones, sb.build_timetable(sb.parse_days(WEEK, sb.ZoneLookup(zones)))
+
+
+# ---------------------------------------------------------------- zones
+
+def test_build_new_zones():
+    zones = _zones()
+    assert [(z["id"], z["name"], z["type"]) for z in zones] == [
+        (0, "Confort+", 8), (1, "Confort", 0), (2, "Nuit", 1), (3, "Éco", 5)]
+    assert zones[2]["rooms"] == [
+        {"id": "r1", "therm_setpoint_temperature": 16.0},
+        {"id": "r2", "therm_setpoint_temperature": 15.0}]
+
+
+def test_zone_lookup_insensitive():
+    lookup = sb.ZoneLookup(_zones())
+    assert lookup.resolve("eco") == 3
+    assert lookup.resolve("ÉCO") == 3
+    assert lookup.resolve("confort +") == 0
+    assert lookup.resolve("CONFORT") == 1
+    assert lookup.resolve("2") == 2
+
+
+def test_zone_lookup_api_default_names():
+    # Noms renvoyés en anglais par l'API, affichés en français par la carte
+    zones = [{"id": 0, "name": "Comfort", "type": 0, "rooms": []},
+             {"id": 1, "name": "Night", "type": 1, "rooms": []}]
+    lookup = sb.ZoneLookup(zones)
+    assert lookup.resolve("Confort") == 0 and lookup.resolve("comfort") == 0
+    assert lookup.resolve("nuit") == 1 and lookup.resolve("Night") == 1
+
+
+def test_zone_lookup_unknown():
+    with pytest.raises(ScheduleValidationError, match="introuvable"):
+        sb.ZoneLookup(_zones()).resolve("Sieste")
+
+
+def test_zone_temperature_out_of_range():
+    with pytest.raises(ScheduleValidationError, match="hors limites"):
+        sb.build_new_zones([{"name": "Confort", "type": 0, "temperature": 31}], ROOMS)
+    with pytest.raises(ScheduleValidationError, match="hors limites"):
+        sb.build_new_zones([{"name": "Nuit", "type": 1, "temperature": 6.5}], ROOMS)
+
+
+def test_zone_missing_temperature():
+    with pytest.raises(ScheduleValidationError, match="consigne manquante"):
+        sb.build_new_zones([{"name": "Confort", "rooms": {"Salon": 20}}], ROOMS)
+
+
+def test_zone_type_from_name_and_unknown():
+    assert sb.build_new_zones([{"name": "Nuit", "temperature": 16}], ROOMS)[0]["type"] == 1
+    with pytest.raises(ScheduleValidationError, match="Type de zone"):
+        sb.build_new_zones([{"name": "Sieste", "temperature": 16}], ROOMS)
+
+
+# ---------------------------------------------------------------- jours
+
+def test_day_keys():
+    assert sb.parse_day_key("lundi") == [0]
+    assert sb.parse_day_key("Dimanche") == [6]
+    assert sb.parse_day_key("tuesday") == [1]
+    assert sb.parse_day_key("lundi-vendredi") == [0, 1, 2, 3, 4]
+    assert sb.parse_day_key("samedi au dimanche") == [5, 6]
+    assert sb.parse_day_key("tous") == list(range(7))
+    with pytest.raises(ScheduleValidationError, match="inconnu"):
+        sb.parse_day_key("lundy")
+
+
+def test_parse_day_program():
+    lookup = sb.ZoneLookup(_zones())
+    assert sb.parse_day_program("00:00 Nuit, 06:00 Confort+, 8h00 Éco, 22:30 Nuit", lookup, "Lundi") == [
+        (0, 2), (360, 0), (480, 3), (1350, 2)]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("06:00 Confort, 22:00 Nuit", "commencer à 00:00"),
+        ("00:00 Nuit, 08:00 Confort, 07:00 Éco", "croissants"),
+        ("00:00 Nuit, 08:00 Confort, 08:00 Éco", "croissants"),
+        ("00:00 Nuit, 24:00 Confort", "invalide"),
+        ("00:00 Nuit, 07:61 Confort", "invalide"),
+        ("00:00 Nuit, Confort", "format"),
+        ("00:00 Nuit, 07:00 Sieste", "introuvable"),
+        ("", "aucun créneau"),
+    ],
+)
+def test_parse_day_program_errors(text, message):
+    with pytest.raises(ScheduleValidationError, match=message):
+        sb.parse_day_program(text, sb.ZoneLookup(_zones()), "Lundi")
+
+
+def test_build_timetable_full_week():
+    zones, timetable = _week()
+    offsets = [e["m_offset"] for e in timetable]
+    assert offsets == sorted(offsets) and offsets[0] == 0
+    assert timetable[:5] == [
+        {"m_offset": 0, "zone_id": 2}, {"m_offset": 360, "zone_id": 0},
+        {"m_offset": 480, "zone_id": 3}, {"m_offset": 1050, "zone_id": 1},
+        {"m_offset": 1350, "zone_id": 2}]
+    assert {"m_offset": 4 * 1440 + 1350, "zone_id": 2} in timetable
+    assert timetable[-2:] == [{"m_offset": 6 * 1440, "zone_id": 1}, {"m_offset": 6 * 1440 + 1380, "zone_id": 2}]
+    sb.validate_schedule(zones, timetable, 12, 7)
+
+
+def test_build_timetable_missing_day():
+    zones = _zones()
+    programs = sb.parse_days({"lundi-samedi": "00:00 Nuit"}, sb.ZoneLookup(zones))
+    with pytest.raises(ScheduleValidationError, match="dimanche"):
+        sb.build_timetable(programs)
+
+
+def test_days_defined_twice():
+    with pytest.raises(ScheduleValidationError, match="plusieurs fois"):
+        sb.parse_days({"lundi-mardi": "00:00 Nuit", "Monday": "00:00 Nuit"}, sb.ZoneLookup(_zones()))
+
+
+def test_partial_update_keeps_other_days():
+    # Planning existant sans entrée à 00:00 le mardi (la nuit de lundi continue)
+    base = [{"m_offset": 0, "zone_id": 2}, {"m_offset": 420, "zone_id": 1},
+            {"m_offset": 1320, "zone_id": 2}, {"m_offset": 1440 + 420, "zone_id": 1},
+            {"m_offset": 1440 + 1320, "zone_id": 2}]
+    programs = sb.parse_days({"lundi": "00:00 Nuit, 06:00 Confort, 22:30 Éco"}, sb.ZoneLookup(_zones()))
+    timetable = sb.build_timetable(programs, base=base)
+    assert timetable == [
+        {"m_offset": 0, "zone_id": 2}, {"m_offset": 360, "zone_id": 1}, {"m_offset": 1350, "zone_id": 3},
+        # Mardi 00:00 figé sur Nuit (zone qui y était active) au lieu d'hériter de « Éco »
+        {"m_offset": 1440, "zone_id": 2},
+        {"m_offset": 1440 + 420, "zone_id": 1}, {"m_offset": 1440 + 1320, "zone_id": 2}]
+
+
+# ---------------------------------------------------------------- zones existantes
+
+def test_apply_zone_changes():
+    zones = _zones()
+    new = sb.apply_zone_changes(
+        zones,
+        [{"zone": "confort", "temperature": 20}, {"zone": "Nuit", "rooms": {"Salon": 17}},
+         {"zone": "Sieste", "type": "perso", "temperature": 18}],
+        ROOMS,
+    )
+    assert zones[1]["rooms"][0]["therm_setpoint_temperature"] == 19.5  # original intact
+    assert [r["therm_setpoint_temperature"] for r in new[1]["rooms"]] == [20, 20]
+    assert [r["therm_setpoint_temperature"] for r in new[2]["rooms"]] == [17, 15]
+    assert new[-1]["id"] == 4 and new[-1]["type"] == 4 and new[-1]["name"] == "Sieste"
+    with pytest.raises(ScheduleValidationError, match="introuvable"):
+        sb.apply_zone_changes(zones, [{"zone": "Sieste", "temperature": 18}], ROOMS)
+    with pytest.raises(ScheduleValidationError, match="hors limites"):
+        sb.apply_zone_changes(zones, [{"zone": "Confort", "temperature": 35}], ROOMS)
+
+
+# ---------------------------------------------------------------- validation finale
+
+def test_validate_errors():
+    zones, timetable = _week()
+
+    def err(z=zones, t=timetable, away=12, hg=7):
+        with pytest.raises(ScheduleValidationError) as exc:
+            sb.validate_schedule(z, t, away, hg)
+        return str(exc.value)
+
+    assert "m_offset 0" in err(t=timetable[1:])
+    assert "strictement croissants" in err(t=[timetable[0], timetable[2], timetable[1]] + timetable[3:])
+    assert "hors de la semaine" in err(t=timetable + [{"m_offset": 10080, "zone_id": 2}])
+    assert "inexistantes" in err(t=timetable + [{"m_offset": 10000, "zone_id": 9}])
+    assert "Nuit (type 1)" in err(z=[z for z in zones if z["type"] != 1])
+    assert "Confort (jour, type 0)" in err(z=[z for z in zones if z["type"] != 0])
+    assert "away_temp" in err(away=35)
+    assert "hg_temp" in err(hg=5)
+    bad = [dict(z) for z in zones]
+    bad[0] = dict(bad[0], rooms=[{"id": "r1", "therm_setpoint_temperature": 32}])
+    assert "hors limites" in err(z=bad)
+    assert "Absent/Hors-gel" in err(z=zones + [{"id": 9, "name": "Absent", "type": 2, "rooms": [{"id": "r1", "therm_setpoint_temperature": 12}]}])
+    assert "vide" in err(t=[])

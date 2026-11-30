@@ -13,6 +13,8 @@ L'intégration Netatmo officielle n'expose que le nom des plannings ; celle-ci r
   onglets pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning ».
 - **une action** `netatmo_schedules.refresh` : force la relecture des plannings depuis le cloud
   (sinon l'intégration Netatmo les relit toutes les 3 h environ).
+- **des actions d'écriture** (v0.3.0) : `create_schedule`, `update_schedule`, `copy_schedule`
+  (voir ci-dessous).
 
 ## Installation (HACS)
 
@@ -38,6 +40,77 @@ title: Chauffage
 
 Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planning actif.
 
+## Écrire des plannings (actions)
+
+Les jours s'écrivent `"HH:MM Zone, HH:MM Zone, …"` ; **chaque jour commence à `00:00`**.
+Clés de jour acceptées : `lundi` … `dimanche` (ou `monday` … `sunday`), plages `lundi-vendredi`,
+`samedi-dimanche`, et `tous`. Les zones sont désignées par leur nom, sans tenir compte de la casse,
+des accents ni des espaces (`eco` = `Éco`, `confort +` = `Confort+`) ; les noms anglais renvoyés
+par Netatmo (`Comfort`, `Night`…) et leur traduction française fonctionnent tous les deux.
+
+Contrôles avant envoi (refus avec un message en français) : chaque jour commence à 00:00, horaires
+croissants, zones existantes, consignes entre 7 et 30 °C (zones, `away_temp`, `hg_temp`), au moins
+une zone **confort** (type 0) et une zone **nuit** (type 1), pas de zone Absent/Hors-gel (ce sont
+`away_temp` / `hg_temp`). Après l'écriture, les plannings sont relus automatiquement (~15 s).
+Les actions renvoient `schedule_id`, `name` et `home_id` (utilisable avec `response_variable`).
+
+### `netatmo_schedules.create_schedule`
+
+Types de zone : `confort` (0), `nuit` (1), `eco` (5), `confort+` (8), `perso` (4). La consigne
+`temperature` s'applique à toutes les pièces chauffées ; `rooms` permet des exceptions par pièce.
+Le planning créé n'est **pas** activé.
+
+```yaml
+action: netatmo_schedules.create_schedule
+data:
+  name: Test Claude
+  zones:
+    - { name: Confort+, type: confort+, temperature: 21 }
+    - { name: Confort, type: confort, temperature: 19.5 }
+    - { name: Nuit, type: nuit, temperature: 16, rooms: { Chambre: 15 } }
+    - { name: Éco, type: eco, temperature: 17 }
+  days:
+    lundi-vendredi: "00:00 Nuit, 06:00 Confort+, 08:00 Éco, 17:30 Confort, 22:30 Nuit"
+    samedi: "00:00 Nuit, 08:00 Confort, 23:00 Nuit"
+    dimanche: "00:00 Nuit, 08:30 Confort, 22:00 Nuit"
+  away_temp: 12   # défaut 12
+  hg_temp: 7      # défaut 7
+  # home_id: ...  # seulement si plusieurs logements Netatmo
+response_variable: nouveau
+```
+
+### `netatmo_schedules.update_schedule`
+
+Modification partielle d'un planning désigné par son nom ou son identifiant : seuls les jours
+indiqués sont remplacés, les autres sont conservés (le jour suivant garde sa zone de 00:00).
+
+```yaml
+action: netatmo_schedules.update_schedule
+data:
+  schedule: Test Claude
+  zones:
+    - { zone: Confort, temperature: 20 }          # toutes les pièces
+    - { zone: Nuit, rooms: { Chambre: 16.5 } }    # une seule pièce
+    # - { zone: Sieste, type: perso, temperature: 18 }  # zone inconnue + type = ajout
+  days:
+    mercredi: "00:00 Nuit, 06:30 Confort, 12:00 Éco, 22:30 Nuit"
+  # new_name: Test Claude v2
+  # away_temp: 13
+  # hg_temp: 8
+```
+
+### `netatmo_schedules.copy_schedule`
+
+```yaml
+action: netatmo_schedules.copy_schedule
+data:
+  source: Test Claude
+  new_name: Test Claude (copie)
+```
+
+La suppression d'un planning n'est pas proposée (endpoint non documenté/confirmé) : la faire
+dans l'appli Netatmo.
+
 ## Exemples de templates
 
 ```jinja
@@ -47,7 +120,8 @@ Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planni
 
 ## Remarques
 
-- Après une modification d'un planning dans l'appli Netatmo, lancer `netatmo_schedules.refresh`.
+- Après une modification d'un planning dans l'appli Netatmo, lancer `netatmo_schedules.refresh`
+  (inutile après les actions d'écriture ci-dessus).
 - Les attributs `days` et `zones` ne sont pas enregistrés dans l'historique (base de données allégée).
 - Dépend de la structure interne de l'intégration Netatmo de Home Assistant : une évolution de celle-ci
   peut nécessiter une mise à jour.
