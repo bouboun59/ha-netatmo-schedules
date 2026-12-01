@@ -194,7 +194,10 @@ test("ajout : valeurs par défaut, id, couleur distincte, toutes les pièces", (
   assert.equal(zones.length, 3, "zones d'origine intactes");
   const res2 = L.addZone(res.zones, { name: "Sieste", type: "eco", temperature: 18.5 });
   assert.equal(res2.zone.id, 7);
-  assert.ok(res2.zone.color && res2.zone.color !== z.color, "couleurs distinctes");
+  assert.equal(z.color, "#d24f4f", "1re zone personnalisée : 1re couleur Braise personnalisée");
+  assert.equal(res2.zone.color, "#2f8a80", "zone ajoutée de type Éco : couleur Éco");
+  const res3 = L.addZone(res2.zones, { name: "Télétravail", type: "custom", temperature: 20 });
+  assert.equal(res3.zone.color, "#b5568f", "Personnalisé : prochaine couleur personnalisée libre");
   assert.equal(L.addZone(res2.zones, { name: "sieste" }).error, "Une zone « Sieste » existe déjà dans ce planning.");
   assert.match(L.addZone(zones, { name: "X", temperature: 31 }).error, /entre 7 et 30/);
   assert.match(L.addZone(zones, { name: "X", type: "away" }).error, /inconnu/);
@@ -311,4 +314,78 @@ test("résumé des modifications pour la confirmation", () => {
     "Consigne « Nuit » : Chambre 15 °C → 15,5 °C",
     "Mercredi : 00:00 Nuit · 06:30 Confort++ · 22:30 Nuit",
   ]);
+});
+
+const pal = (zones) => L.zoneColors(zones);
+
+test("couleurs Braise : une couleur par type de zone", () => {
+  const zones = [
+    { id: 0, type: "comfort" }, { id: 1, type: "night" }, { id: 2, type: "eco" }, { id: 3, type: "comfort_plus" },
+    { id: 4, type: "away" }, { id: 5, type: "frost_guard" }, { id: 6, type: "mystere" }, { id: 7 },
+  ];
+  assert.deepEqual(pal(zones), {
+    0: "#e0a03a", 1: "#3d5a99", 2: "#2f8a80", 3: "#e6762f", 4: "#64748b", 5: "#64748b", 6: "#64748b", 7: "#64748b",
+  });
+});
+
+test("couleurs Braise : zones personnalisées dans l'ordre des ids, stables, en boucle", () => {
+  const customs = [9, 2, 14, 3, 7, 11, 20].map((id) => ({ id, type: "custom" }));
+  const a = pal(customs);
+  assert.deepEqual([2, 3, 7, 9, 11, 14, 20].map((id) => a[id]), [...L.CUSTOM_COLORS, L.CUSTOM_COLORS[0]]);
+  assert.deepEqual(L.CUSTOM_COLORS, ["#d24f4f", "#b5568f", "#8a6fc2", "#c9894a", "#4f9fb8", "#7f9a4a"]);
+  // Même résultat quel que soit l'ordre d'arrivée des zones
+  assert.deepEqual(pal([...customs].reverse()), a);
+  // Ids en chaîne triés numériquement (\"10\" après \"9\")
+  const b = pal([{ id: "10", type: "custom" }, { id: "9", type: "custom" }]);
+  assert.deepEqual([b["9"], b["10"]], ["#d24f4f", "#b5568f"]);
+  // Planning « Travail » : Confort+ et Confort++ à la même consigne n'ont plus la même couleur
+  const travail = [
+    { id: 0, name: "Confort+", type: "comfort_plus", temperature: 20 },
+    { id: 4, name: "Confort++", type: "custom", temperature: 20 },
+    { id: 1, name: "Nuit", type: "night", temperature: 16 },
+    { id: 2, name: "Éco", type: "eco", temperature: 16 },
+  ];
+  const c = pal(travail);
+  assert.notEqual(c[0], c[4]);
+  assert.notEqual(c[1], c[2]);
+});
+
+test("couleur d'une zone : colors: prioritaire, zone par défaut, temperature toujours disponible", () => {
+  const zones = [
+    { id: 0, name: "Confort", type: "comfort", temperature: 19.5 },
+    { id: 1, name: "Nuit", type: "night", temperature: 16 },
+    { id: 3, name: "Sieste", type: "custom", temperature: 18, color: "#d24f4f" },
+  ];
+  const p = pal(zones);
+  const col = (cfg, z) => L.cardZoneColor(cfg, z, p);
+  // Défaut (pas de color_mode) = palette Braise
+  assert.equal(col({}, zones[0]), "#e0a03a");
+  assert.equal(col({ color_mode: "zone" }, zones[1]), "#3d5a99");
+  assert.equal(col({}, zones[2]), "#d24f4f");
+  // colors: par nom de zone, quel que soit le mode
+  assert.equal(col({ colors: { Nuit: "#123456" } }, zones[1]), "#123456");
+  assert.equal(col({ color_mode: "temperature", colors: { Nuit: "#123456" } }, zones[1]), "#123456");
+  // Ancien rendu : dégradé selon la consigne, Nuit assombrie
+  assert.equal(col({ color_mode: "temperature" }, zones[0]), L.tempColor(19.5));
+  assert.equal(col({ color_mode: "temperature" }, zones[1]), L.tempColor(16, 0.22));
+  assert.match(col({ color_mode: "temperature" }, zones[0]), /^rgb\(/);
+  // Zone absente : gris
+  assert.equal(col({}, null), "#64748b");
+  // Carte de couleur fournie par la carte (bouton Modifier → mêmes ids)
+  assert.equal(L.cardZoneColor({}, zones[0]), "#e0a03a", "sans palette précalculée");
+});
+
+test("texte des créneaux lisible : blanc, brun sombre seulement sur l'ambre Confort", () => {
+  for (const [type, c] of Object.entries(L.ZONE_COLORS)) {
+    const fg = L.textColorOn(c);
+    assert.equal(fg, type === "comfort" ? L.TEXT_DARK : L.TEXT_LIGHT, type);
+    assert.ok(L.contrast(c, fg) >= 2.9, `${type} ${c} : contraste ${L.contrast(c, fg).toFixed(2)}`);
+  }
+  for (const c of L.CUSTOM_COLORS) {
+    assert.equal(L.textColorOn(c), L.TEXT_LIGHT, c);
+    assert.ok(L.contrast(c, "#fff") >= 2.9, c);
+  }
+  assert.ok(L.contrast("#e0a03a", L.TEXT_DARK) > 7, "Confort : texte sombre bien contrasté");
+  assert.equal(L.textColorOn("rgb(236,156,84)"), L.TEXT_DARK, "rgb() reconnu");
+  assert.equal(L.textColorOn("var(--x)"), L.TEXT_LIGHT, "couleur inconnue : blanc");
 });

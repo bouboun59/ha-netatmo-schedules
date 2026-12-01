@@ -36,8 +36,8 @@ title: Chauffage
 # entity: sensor.plannings_netatmo_travail   # optionnel : un seul planning
 # show_activate: false                       # masque le bouton « Activer ce planning »
 # editable: false                            # masque le bouton « Modifier » (éditeur visuel)
-# color_mode: zone                           # couleurs par type de zone (défaut : par consigne)
-# colors:                                    # couleur imposée pour une zone
+# color_mode: temperature                    # ancien rendu : dégradé selon la consigne (défaut : zone)
+# colors:                                    # couleur imposée pour une zone (prioritaire)
 #   Nuit: "#5b7fd6"
 ```
 
@@ -46,6 +46,34 @@ Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planni
 La carte se configure aussi **sans YAML** : *Modifier le tableau de bord → Ajouter une carte →
 Planning Netatmo* propose un formulaire (planning, titre, modification autorisée, bouton
 « Activer », mode de couleur). Seule l'option `colors` reste en YAML.
+
+### Couleurs (v1.0.1)
+
+Par défaut (`color_mode: zone`), chaque zone a sa couleur selon son **type** (attribut `type` des
+zones du capteur), avec la palette **« Braise »**, pensée pour les thèmes sombres : deux zones à la
+même consigne (Confort+ 20° et une zone perso 20°, Nuit 16° et Éco 16°) restent distinctes.
+
+| Type de zone | Couleur |
+| --- | --- |
+| `night` (Nuit) | `#3d5a99` |
+| `eco` (Éco) | `#2f8a80` |
+| `comfort` (Confort) | `#e0a03a` |
+| `comfort_plus` (Confort+) | `#e6762f` |
+| `custom` (Personnalisé) | `#d24f4f`, puis `#b5568f`, `#8a6fc2`, `#c9894a`, `#4f9fb8`, `#7f9a4a` |
+| `away`, `frost_guard`, type inconnu | `#64748b` |
+
+Les zones personnalisées reçoivent ces couleurs dans l'ordre de leur **id** : une zone garde la même
+couleur d'un affichage à l'autre (au-delà de 6 zones personnalisées, la liste recommence). Une zone
+ajoutée depuis l'éditeur prend la couleur de son type (Personnalisé : la prochaine couleur libre).
+
+Les mêmes couleurs servent partout : grille de la semaine, légende, panneau *Zones* et choix de
+zone de l'éditeur, grande consigne « en cours ». Le texte des créneaux est blanc avec une légère
+ombre, sauf sur l'ambre de Confort où il passe en brun très sombre (`#1c1406`) pour rester lisible.
+Les créneaux sont jointifs, séparés par une fine ligne `rgba(13,22,38,.55)`.
+
+- `color_mode: temperature` rétablit l'ancien rendu (dégradé bleu → violet → ambre → corail →
+  rouge selon la consigne, Nuit assombrie).
+- `colors:` impose une couleur par **nom** de zone ; elle est prioritaire dans les deux modes.
 
 ### Mise en production (v1.0.0)
 
@@ -118,11 +146,11 @@ title: Test éditeur
 show_activate: false
 ```
 
-La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.0.0`) : après une
+La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.0.1`) : après une
 mise à jour de l'intégration et un redémarrage, le navigateur charge la nouvelle version (au besoin,
 vider le cache de l'appli mobile / de la tablette). Si vous aviez ajouté la carte vous-même comme
 ressource de tableau de bord, supprimez cette ressource : elle n'est pas nécessaire et peut rester
-en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.0.0`).
+en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.0.1`).
 
 ## Écrire des plannings (actions)
 

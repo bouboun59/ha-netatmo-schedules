@@ -7,12 +7,12 @@
  * title: Chauffage            # optionnel
  * show_activate: true         # optionnel : bouton « Activer ce planning »
  * editable: true              # optionnel : bouton « Modifier » (éditeur visuel)
- * color_mode: temperature     # optionnel : temperature (défaut) ou zone
+ * color_mode: zone            # optionnel : zone (défaut, palette « Braise ») ou temperature
  * colors:                     # optionnel : couleur imposée par nom de zone
  *   Nuit: "#5b7fd6"
  */
 
-const CARD_VERSION = "1.0.0"; // = VERSION de const.py (URL de la ressource ?v=…)
+const CARD_VERSION = "1.0.1"; // = VERSION de const.py (URL de la ressource ?v=…)
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 const DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MIN_TEMP = 7;
@@ -30,16 +30,22 @@ const TEMP_STOPS = [
   [22, [214, 88, 82]], // rouge brique
 ];
 
-// Palette par type de zone (color_mode: zone)
+// Palette « Braise » par type de zone (color_mode: zone, par défaut)
 const ZONE_COLORS = {
-  night: "#6b8ee8",
-  eco: "#5fb3a1",
-  comfort: "#eca054",
-  comfort_plus: "#e8785a",
-  custom: "#d6588a",
-  away: "#94a3b8",
-  frost_guard: "#7fb6d9",
+  night: "#3d5a99",
+  eco: "#2f8a80",
+  comfort: "#e0a03a",
+  comfort_plus: "#e6762f",
+  away: "#64748b",
+  frost_guard: "#64748b",
 };
+// Zones personnalisées : une couleur chacune, dans l'ordre des ids (boucle au-delà de 6)
+const CUSTOM_COLORS = ["#d24f4f", "#b5568f", "#8a6fc2", "#c9894a", "#4f9fb8", "#7f9a4a"];
+const UNKNOWN_ZONE_COLOR = "#64748b";
+// Texte des créneaux : blanc, sauf sur fond trop clair (ambre Confort) où il passe en brun très sombre
+const TEXT_LIGHT = "#fff";
+const TEXT_DARK = "#1c1406";
+const MIN_WHITE_CONTRAST = 2.5;
 
 // Types proposés pour une nouvelle zone : clé (attribut `type`), libellé, valeur pour l'action
 const NEW_ZONE_TYPES = [
@@ -51,8 +57,6 @@ const NEW_ZONE_TYPES = [
 ];
 const NEW_ZONE_DEFAULT_TYPE = "custom";
 const NEW_ZONE_DEFAULT_TEMP = 19;
-// Couleurs des zones ajoutées (distinctes du dégradé des consignes et de la palette par type)
-const NEW_ZONE_COLORS = ["#14b8a6", "#a855f7", "#84cc16", "#eab308", "#0ea5e9", "#f43f5e", "#64748b", "#c2410c"];
 // Noms Netatmo par défaut (anglais) des zones affichées en français : réservés aussi
 const DEFAULT_NAMES_EN = { confort: "comfort", "confort+": "comfort+", nuit: "night", eco: "eco" };
 
@@ -71,6 +75,73 @@ const tempColor = (t, shade = 0) => {
   }
   return out(TEMP_STOPS[TEMP_STOPS.length - 1][1]);
 };
+
+/** Ordre des ids de zone : numérique si possible, sinon alphabétique. */
+const cmpId = (a, b) => {
+  const na = Number(a);
+  const nb = Number(b);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return String(a).localeCompare(String(b));
+};
+
+/**
+ * Couleurs « Braise » des zones d'un planning : {id: couleur}.
+ * Les zones personnalisées reçoivent CUSTOM_COLORS dans l'ordre de leur id (attribution stable).
+ */
+function zoneColors(zones) {
+  const out = {};
+  const list = (zones || []).filter(Boolean);
+  list
+    .filter((z) => z.type === "custom")
+    .sort((x, y) => cmpId(x.id, y.id))
+    .forEach((z, i) => (out[String(z.id)] = CUSTOM_COLORS[i % CUSTOM_COLORS.length]));
+  for (const z of list) if (out[String(z.id)] === undefined) out[String(z.id)] = ZONE_COLORS[z.type] || UNKNOWN_ZONE_COLOR;
+  return out;
+}
+
+/** Couleur CSS (#rgb, #rrggbb, rgb()) -> [r, g, b], ou null si non reconnue. */
+function parseColor(c) {
+  const v = String(c || "").trim();
+  let m = v.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (m) {
+    const h = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  }
+  m = v.match(/^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
+  return m ? [m[1], m[2], m[3]].map(Number) : null;
+}
+
+/** Contraste WCAG entre deux couleurs. */
+function contrast(c1, c2) {
+  const lum = (c) =>
+    parseColor(c)
+      .map((v) => v / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      .reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [a, b] = [lum(c1), lum(c2)].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+}
+
+/** Couleur d'une zone selon la configuration de la carte (voir _zoneColor). */
+function cardZoneColor(config, zone, palette) {
+  const cfg = config || {};
+  if (!zone) return cfg.color_mode === "temperature" ? tempColor(null) : UNKNOWN_ZONE_COLOR;
+  const custom = cfg.colors || {};
+  if (custom[zone.name]) return custom[zone.name];
+  if (cfg.color_mode !== "temperature") {
+    const pal = palette || zoneColors([zone]);
+    return pal[String(zone.id)] || (zone.type === "custom" ? CUSTOM_COLORS[0] : ZONE_COLORS[zone.type]) || UNKNOWN_ZONE_COLOR;
+  }
+  if (zone.color) return zone.color;
+  // Nuit un peu plus sombre pour la distinguer d'une zone Éco à la même consigne
+  return tempColor(zone.temperature, zone.type === "night" ? 0.22 : 0);
+}
+
+/** Couleur du texte posé sur un créneau de couleur `bg`. */
+function textColorOn(bg) {
+  if (!parseColor(bg)) return TEXT_LIGHT;
+  return contrast(bg, TEXT_LIGHT) < MIN_WHITE_CONTRAST ? TEXT_DARK : TEXT_LIGHT;
+}
 
 const toMin = (hhmm) => {
   const [h, m] = String(hhmm).split(":").map(Number);
@@ -297,10 +368,10 @@ function addZone(zones, spec) {
   if (error) return { error };
   const rooms = [];
   for (const z of zones || []) for (const r of z.rooms || []) if (!rooms.some((x) => sameId(x.id, r.id))) rooms.push({ id: r.id, name: r.name });
-  const usedColors = (zones || []).map((z) => z.color).filter(Boolean);
-  const color = NEW_ZONE_COLORS.find((c) => !usedColors.includes(c)) || NEW_ZONE_COLORS[usedColors.length % NEW_ZONE_COLORS.length];
   const t = Number(temperature);
-  const zone = { id: nextZoneId(zones), name, type, temperature: t, rooms: rooms.map((r) => ({ ...r, temperature: t })), uniform: true, isNew: true, color };
+  const zone = { id: nextZoneId(zones), name, type, temperature: t, rooms: rooms.map((r) => ({ ...r, temperature: t })), uniform: true, isNew: true };
+  // Couleur de son type ; Personnalisé : la prochaine couleur personnalisée libre
+  zone.color = zoneColors([...(zones || []), zone])[String(zone.id)];
   return { zones: [...clone(zones || []), zone], zone };
 }
 
@@ -455,6 +526,16 @@ function describeChanges(orig, edit) {
 const EditorLogic = {
   CARD_VERSION,
   DAYS,
+  ZONE_COLORS,
+  CUSTOM_COLORS,
+  UNKNOWN_ZONE_COLOR,
+  TEXT_LIGHT,
+  TEXT_DARK,
+  zoneColors,
+  cardZoneColor,
+  contrast,
+  textColorOn,
+  tempColor,
   fmtMin,
   toMin,
   zonesFromAttributes,
@@ -497,7 +578,7 @@ const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 
 class NetatmoScheduleCard extends BaseElement {
   setConfig(config) {
-    this._config = { show_activate: true, editable: true, color_mode: "temperature", ...config };
+    this._config = { show_activate: true, editable: true, color_mode: "zone", ...config };
     this._selected = config.entity || null;
     this._sig = null;
     this._edit = null;
@@ -565,8 +646,8 @@ class NetatmoScheduleCard extends BaseElement {
             select: {
               mode: "dropdown",
               options: [
+                { value: "zone", label: "Selon la zone (palette Braise)" },
                 { value: "temperature", label: "Selon la consigne (dégradé)" },
-                { value: "zone", label: "Selon le type de zone" },
               ],
             },
           },
@@ -627,17 +708,18 @@ class NetatmoScheduleCard extends BaseElement {
     });
   }
 
-  _color(zoneName, zoneType, temp) {
-    const custom = this._config.colors || {};
-    if (custom[zoneName]) return custom[zoneName];
-    if (this._config.color_mode === "zone") return ZONE_COLORS[zoneType] || tempColor(temp);
-    // Nuit un peu plus sombre pour la distinguer d'une zone Éco à la même consigne
-    return tempColor(temp, zoneType === "night" ? 0.22 : 0);
+  /**
+   * Couleur d'une zone : `colors:` (par nom) > palette Braise (color_mode: zone, défaut)
+   * > dégradé selon la consigne (color_mode: temperature). `this._pal` = zoneColors() du planning affiché.
+   */
+  _zoneColor(zone) {
+    return cardZoneColor(this._config, zone, this._pal);
   }
 
-  _zoneColor(zone) {
-    if (zone && zone.color && !(this._config.colors || {})[zone.name]) return zone.color;
-    return zone ? this._color(zone.name, zone.type, zone.temperature) : tempColor(null);
+  /** Style d'un créneau : fond + texte lisible. */
+  _fillStyle(bg) {
+    const fg = textColorOn(bg);
+    return `background:${bg};color:${fg}${fg === TEXT_DARK ? ";text-shadow:0 1px 0 rgba(255,255,255,.22)" : ""}`;
   }
 
   /* ---------------- édition : état ---------------- */
@@ -795,6 +877,7 @@ class NetatmoScheduleCard extends BaseElement {
 
     const zonesView = ed ? ed.zones : zonesFromAttributes(a.zones);
     const zoneById = (id) => zonesView.find((z) => sameId(z.id, id));
+    this._pal = zoneColors(zonesView);
 
     // Légende : zones réellement utilisées, triées par consigne décroissante
     const used = new Set();
@@ -827,8 +910,8 @@ class NetatmoScheduleCard extends BaseElement {
                 : width > 7
                 ? `<span class="sl-t">${fmtTemp(z?.temperature)}</span>`
                 : "";
-            return `<div class="seg" style="left:${(s.start / 1440) * 100}%;width:${width}%">
-                <button class="fill slot ${sel ? "selected" : ""}" data-day="${d}" data-idx="${idx}" style="background:${this._zoneColor(z)}"
+            return `<div class="seg${s.start === 0 ? " first" : ""}${s.end >= 1440 ? " last" : ""}" style="left:${(s.start / 1440) * 100}%;width:${width}%">
+                <button class="fill slot ${sel ? "selected" : ""}" data-day="${d}" data-idx="${idx}" style="${this._fillStyle(this._zoneColor(z))}"
                   title="${esc(`${fmtMin(s.start)} – ${fmtMin(s.end)} · ${z ? z.name : s.zone} ${fmtTemp(z?.temperature)}`)}"
                   aria-pressed="${!!sel}"
                   aria-label="${esc(`${cap(d)} ${fmtMin(s.start)} – ${fmtMin(s.end)}, ${z ? z.name : s.zone}`)}">${label}</button></div>`;
@@ -842,10 +925,12 @@ class NetatmoScheduleCard extends BaseElement {
             const left = (start / 1440) * 100;
             const width = ((end - start) / 1440) * 100;
             const label = width > 8 ? fmtTemp(s.temperature) : "";
-            return `<div class="seg" style="left:${left}%;width:${width}%"><div class="fill" style="background:${this._color(
-              s.zone,
-              s.zone_type,
-              s.temperature
+            const known = zonesView.find((z) => z.name === s.zone);
+            const zone = known
+              ? { ...known, temperature: s.temperature ?? known.temperature }
+              : { id: `?${s.zone}`, name: s.zone, type: s.zone_type, temperature: s.temperature };
+            return `<div class="seg${start === 0 ? " first" : ""}${end >= 1440 ? " last" : ""}" style="left:${left}%;width:${width}%"><div class="fill" style="${this._fillStyle(
+              this._zoneColor(zone)
             )}" title="${esc(`${fmtHour(s.start)} – ${fmtHour(s.end)} · ${s.zone} ${fmtTemp(s.temperature)}`)}">${label}</div></div>`;
           })
           .join("");
@@ -864,8 +949,12 @@ class NetatmoScheduleCard extends BaseElement {
 
     let status = "";
     if (!ed) {
-      const curZone = (a.zones || []).find((z) => z.name === current.state);
-      const curColor = this._color(current.state, curZone?.type, a.current_temperature_setpoint);
+      const curZone = zonesView.find((z) => z.name === current.state);
+      const curColor = this._zoneColor(
+        curZone
+          ? { ...curZone, temperature: a.current_temperature_setpoint ?? curZone.temperature }
+          : { id: `?${current.state}`, name: current.state, type: null, temperature: a.current_temperature_setpoint }
+      );
       status = a.active
         ? `<div class="now-box">
              <span class="big" style="color:${curColor}">${fmtTemp(a.current_temperature_setpoint)}</span>
@@ -1277,15 +1366,19 @@ const STYLE = `
   .bar { position: relative; flex: 1; height: 26px; }
   .editing .bar { height: 40px; }
   .gl { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--divider-color); opacity: .6; }
-  .seg { position: absolute; top: 0; bottom: 0; padding: 0 1px; box-sizing: border-box; }
-  .fill { height: 100%; width: 100%; border-radius: 6px; display: flex; align-items: center; justify-content: center;
-          font-size: .72em; font-weight: 600; color: rgba(255,255,255,.95); box-sizing: border-box;
-          text-shadow: 0 1px 2px rgba(0,0,0,.25); overflow: hidden; white-space: nowrap; }
+  .seg { position: absolute; top: 0; bottom: 0; box-sizing: border-box; }
+  /* Créneaux jointifs, séparés par une fine ligne ; barre arrondie aux extrémités */
+  .fill { height: 100%; width: 100%; border-radius: 0; display: flex; align-items: center; justify-content: center;
+          font-size: .72em; font-weight: 600; color: #fff; box-sizing: border-box;
+          text-shadow: 0 1px 2px rgba(0,0,0,.38); overflow: hidden; white-space: nowrap; }
+  .seg:not(.first) .fill { box-shadow: inset 1px 0 0 rgba(13,22,38,.55); }
+  .seg.first .fill { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+  .seg.last .fill { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
   .row:not(.today) .fill { opacity: .82; }
   .editing .row .fill { opacity: 1; }
   .slot { border: none; padding: 0; margin: 0; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .slot:hover { filter: brightness(1.08); }
-  .slot.selected { outline: 3px solid var(--primary-text-color); outline-offset: -3px;
+  .seg .slot.selected { outline: 3px solid var(--primary-text-color); outline-offset: -3px;
                    box-shadow: 0 0 0 2px var(--card-background-color, #fff); position: relative; z-index: 1; }
   .now { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 2px;
          background: var(--primary-text-color); box-shadow: 0 0 0 2px var(--card-background-color, #fff); }
