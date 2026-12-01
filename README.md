@@ -10,7 +10,7 @@ L'intégration Netatmo officielle n'expose que le nom des plannings ; celle-ci r
   - `zones` : zones du planning avec consigne par pièce
   - `days` : détail jour par jour (`lundi` … `dimanche`) avec `start`, `end`, `zone`, `temperature`
 - **une carte dashboard** `custom:netatmo-schedule-card` : grille de la semaine colorée par zone,
-  menu déroulant (ou onglets) pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning »,
+  menu déroulant (ou onglets) pour passer d'un planning à l'autre, repère « maintenant », bouton « Valider ce planning » (v1.1.0),
   et **éditeur visuel** (v0.4.0) pour modifier créneaux et consignes depuis la carte, et y ajouter
   des zones (v0.4.1).
 - **une action** `netatmo_schedules.refresh` : force la relecture des plannings depuis le cloud
@@ -35,7 +35,9 @@ type: custom:netatmo-schedule-card
 title: Chauffage
 # entity: sensor.plannings_netatmo_travail   # optionnel : un seul planning
 # selector: tabs                             # onglets au lieu du menu déroulant (défaut : dropdown)
-# show_activate: false                       # masque le bouton « Activer ce planning »
+# show_activate: false                       # masque le bouton « Valider ce planning »
+# activate_action: script.chauffage_choisir_planning  # action appelée pour activer un planning
+# activate_field: planning                   # clé du nom du planning (défaut : schedule_name)
 # editable: false                            # masque le bouton « Modifier » (éditeur visuel)
 # color_mode: temperature                    # ancien rendu : dégradé selon la consigne (défaut : zone)
 # colors:                                    # couleur imposée pour une zone (prioritaire)
@@ -43,6 +45,46 @@ title: Chauffage
 ```
 
 Sans `entity`, la carte propose tous les plannings et ouvre le planning actif.
+
+| Option | Défaut | Rôle |
+| --- | --- | --- |
+| `entity` | — | Un seul planning (pas de menu) |
+| `title` | — | Titre de la carte |
+| `selector` | `dropdown` | `dropdown` (menu déroulant) ou `tabs` (onglets) |
+| `show_activate` | `true` | Bouton « Valider ce planning » (activation) |
+| `activate_action` | — | Action `domaine.service` appelée pour activer un planning ; sans elle : `netatmo.set_schedule` sur le thermostat Netatmo |
+| `activate_field` | `schedule_name` | Clé des données qui reçoit le nom du planning (avec `activate_action`) |
+| `editable` | `true` | Bouton « Modifier » (éditeur visuel) |
+| `color_mode` | `zone` | `zone` (palette Braise) ou `temperature` (dégradé) |
+| `colors` | — | Couleur imposée par nom de zone (YAML seulement) |
+
+### Choisir le planning de chauffage (v1.1.0)
+
+Le menu déroulant est **l'endroit où l'on choisit le planning de chauffage** :
+
+1. choisir un planning dans le menu ne fait qu'en **afficher l'aperçu** : le planning réellement
+   actif ne change pas (pastille verte et « · actif » restent sur lui) ; une ligne discrète sous le
+   menu rappelle « Aperçu — planning actif : ● Travail » ;
+2. le bouton **« Valider ce planning »**, à droite du menu (dessous sur un écran étroit), active le
+   planning affiché ; il n'apparaît que si ce planning n'est pas déjà l'actif ;
+3. pendant l'activation, le bouton affiche « Activation… » et le menu est verrouillé ; dès que le
+   capteur du planning passe à `active: true`, la carte affiche « Planning « Matin » activé » et la
+   pastille verte passe sur lui. Sans confirmation de Netatmo sous 90 s, ou si l'action est refusée,
+   un message d'erreur s'affiche et le bouton redevient utilisable.
+
+Par défaut, l'activation appelle `netatmo.set_schedule` (`schedule_name`) sur le thermostat Netatmo.
+Pour passer par votre propre script (ex. qui mémorise le choix ou prévient la maison), indiquez-le :
+
+```yaml
+type: custom:netatmo-schedule-card
+title: Chauffage
+activate_action: script.chauffage_choisir_planning
+activate_field: planning      # le script reçoit {planning: "<nom du planning>"}
+```
+
+Le bouton est masqué en mode édition et avec `show_activate: false`. En onglets
+(`selector: tabs`), il se place sous les onglets ; avec `entity` (un seul planning), dans l'encadré
+« Inactif ».
 
 ### Choix du planning (v1.0.2)
 
@@ -63,7 +105,7 @@ sont eux aussi verrouillés pendant l'édition. L'option est proposée dans le f
 
 La carte se configure aussi **sans YAML** : *Modifier le tableau de bord → Ajouter une carte →
 Planning Netatmo* propose un formulaire (planning, titre, choix du planning en menu ou en
-onglets, modification autorisée, bouton « Activer », mode de couleur). Seule l'option `colors` reste en YAML.
+onglets, modification autorisée, bouton « Valider », action et champ d'activation, mode de couleur). Seule l'option `colors` reste en YAML.
 
 ### Couleurs (v1.0.1)
 
@@ -164,11 +206,11 @@ title: Test éditeur
 show_activate: false
 ```
 
-La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.0.2`) : après une
+La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.1.0`) : après une
 mise à jour de l'intégration et un redémarrage, le navigateur charge la nouvelle version (au besoin,
 vider le cache de l'appli mobile / de la tablette). Si vous aviez ajouté la carte vous-même comme
 ressource de tableau de bord, supprimez cette ressource : elle n'est pas nécessaire et peut rester
-en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.0.2`).
+en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.1.0`).
 
 ## Écrire des plannings (actions)
 

@@ -459,3 +459,80 @@ test("option selector : dropdown par défaut, tabs pour revenir aux onglets", ()
   assert.equal(L.selectorMode({ selector: "TABS" }), "tabs");
   assert.equal(L.selectorMode({ selector: "autre" }), "dropdown", "valeur inconnue : menu déroulant");
 });
+
+/* ---------------- v1.1.0 : aperçu + « Valider ce planning » ---------------- */
+
+test("action d'activation : domaine.service valide seulement", () => {
+  assert.deepEqual(L.parseServiceAction("script.chauffage_choisir_planning"), { domain: "script", service: "chauffage_choisir_planning" });
+  assert.deepEqual(L.parseServiceAction("  netatmo.set_schedule "), { domain: "netatmo", service: "set_schedule" });
+  for (const bad of ["", null, undefined, "script", "script.", ".x", "a.b.c", "script.mon script"]) {
+    assert.equal(L.parseServiceAction(bad), null, String(bad));
+  }
+});
+
+test("appel d'activation : activate_action + activate_field, sinon netatmo.set_schedule", () => {
+  // Défaut : thermostat Netatmo
+  assert.deepEqual(L.activationCall({}, "Matin", "climate.maison"), {
+    domain: "netatmo",
+    service: "set_schedule",
+    data: { entity_id: "climate.maison", schedule_name: "Matin" },
+  });
+  assert.equal(L.activationCall({}, "Matin", null), null, "pas de thermostat : impossible");
+  // Script du propriétaire, champ « planning »
+  const cfg = { activate_action: "script.chauffage_choisir_planning", activate_field: "planning" };
+  assert.deepEqual(L.activationCall(cfg, "Matin", null), {
+    domain: "script",
+    service: "chauffage_choisir_planning",
+    data: { planning: "Matin" },
+  });
+  assert.deepEqual(L.activationCall(cfg, "Matin", "climate.maison").data, { planning: "Matin" }, "action prioritaire");
+  // Champ par défaut : schedule_name (vide ou absent)
+  assert.deepEqual(L.activationCall({ activate_action: "script.x" }, "Travail").data, { schedule_name: "Travail" });
+  assert.deepEqual(L.activationCall({ activate_action: "script.x", activate_field: "  " }, "Travail").data, { schedule_name: "Travail" });
+  // Action vide : comportement par défaut ; action invalide : rien
+  assert.equal(L.activationCall({ activate_action: "" }, "Matin", "climate.maison").service, "set_schedule");
+  assert.equal(L.activationCall({ activate_action: "pas une action" }, "Matin", "climate.maison"), null);
+});
+
+test("bouton « Valider ce planning » : aperçu d'un planning inactif seulement", () => {
+  const [travail, matin] = MES_PLANNINGS(); // Travail actif
+  const script = { activate_action: "script.chauffage_choisir_planning", activate_field: "planning" };
+  const show = (o) => L.showActivateButton({ config: {}, climateId: "climate.maison", editing: false, pending: false, ...o });
+  assert.equal(show({ entity: matin }), true);
+  assert.equal(show({ entity: travail }), false, "planning déjà actif : pas de bouton");
+  assert.equal(show({ entity: matin, editing: true }), false, "masqué en édition");
+  assert.equal(show({ entity: matin, config: { show_activate: false } }), false);
+  assert.equal(show({ entity: matin, climateId: null }), false, "ni action ni thermostat");
+  assert.equal(show({ entity: matin, climateId: null, config: script }), true, "action configurée sans thermostat");
+  assert.equal(show({ entity: matin, config: { activate_action: "invalide" } }), false);
+  assert.equal(show({ entity: matin, pending: true }), true, "reste affiché pendant l'activation");
+  assert.equal(show({ entity: null }), false);
+  assert.equal(L.canActivate({}, "climate.maison"), true);
+  assert.equal(L.canActivate({ show_activate: false, ...script }, null), false);
+});
+
+test("suivi de l'activation : confirmée par le capteur, délai de 90 s, erreur", () => {
+  const [, matin] = MES_PLANNINGS();
+  const actif = { ...matin, attributes: { ...matin.attributes, active: true } };
+  const entry = { since: 1000, error: null };
+  assert.equal(L.ACTIVATE_TIMEOUT_MS, 90000);
+  assert.equal(L.activationState(null, matin, 2000), null);
+  assert.equal(L.activationState(entry, matin, 2000), "pending");
+  assert.equal(L.activationState(entry, matin, 1000 + 89999), "pending");
+  assert.equal(L.activationState(entry, matin, 1000 + 90000), "timeout");
+  assert.equal(L.activationState(entry, actif, 1000 + 90000), "confirmed", "confirmation prioritaire");
+  assert.equal(L.activationState({ since: 1000, error: "refus" }, matin, 2000), "error");
+  assert.equal(L.activationState({ since: 1000, error: L.ACTIVATE_TIMEOUT_MSG }, actif, 2000), "confirmed", "confirmation tardive");
+  assert.equal(L.ACTIVATE_TIMEOUT_MSG, "Netatmo n'a pas confirmé l'activation");
+});
+
+test("menu : pastille et « · actif » suivent l'attribut active, pas l'aperçu", () => {
+  const list = MES_PLANNINGS();
+  // Aperçu de « Matin » : rien ne change tant que Netatmo n'a pas confirmé
+  assert.equal(L.sortSchedules(list)[0].attributes.schedule_name, "Travail");
+  assert.equal(L.scheduleOptionLabel(list[1]), "Matin");
+  // Confirmation : Matin devient actif
+  const after = list.map((e) => ({ ...e, attributes: { ...e.attributes, active: e.attributes.schedule_name === "Matin" } }));
+  assert.equal(L.scheduleOptionLabel(L.sortSchedules(after)[0]), "Matin · actif");
+  assert.equal(L.scheduleOptionLabel(after[0]), "Travail");
+});

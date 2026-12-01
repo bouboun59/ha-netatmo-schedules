@@ -6,14 +6,17 @@
  * entity: sensor.xxx          # optionnel : sinon, tous les plannings, au choix
  * selector: dropdown         # optionnel : dropdown (menu déroulant, défaut) ou tabs (onglets)
  * title: Chauffage            # optionnel
- * show_activate: true         # optionnel : bouton « Activer ce planning »
+ * show_activate: true         # optionnel : bouton « Valider ce planning » (activation du planning choisi)
+ * activate_action: script.x    # optionnel : action "domaine.service" appelée pour activer un planning
+ *                             #   (défaut : netatmo.set_schedule sur le thermostat Netatmo)
+ * activate_field: planning     # optionnel : clé du nom du planning dans les données (défaut : schedule_name)
  * editable: true              # optionnel : bouton « Modifier » (éditeur visuel)
  * color_mode: zone            # optionnel : zone (défaut, palette « Braise ») ou temperature
  * colors:                     # optionnel : couleur imposée par nom de zone
  *   Nuit: "#5b7fd6"
  */
 
-const CARD_VERSION = "1.0.2"; // = VERSION de const.py (URL de la ressource ?v=…)
+const CARD_VERSION = "1.1.0"; // = VERSION de const.py (URL de la ressource ?v=…)
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 const DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MIN_TEMP = 7;
@@ -568,8 +571,69 @@ function defaultSelection(entities, remembered) {
 /** Libellé d'une option du menu : « Travail · actif ». */
 const scheduleOptionLabel = (e) => `${e.attributes.schedule_name ?? e.entity_id}${e.attributes.active ? " · actif" : ""}`;
 
+/* ---------------- activation du planning choisi (v1.1.0) ---------------- */
+
+const ACTIVATE_TIMEOUT_MS = 90000;
+const ACTIVATE_TIMEOUT_MSG = "Netatmo n'a pas confirmé l'activation";
+const DEFAULT_ACTIVATE_FIELD = "schedule_name";
+
+/** "domain.service" -> {domain, service}, ou null si la chaîne n'est pas une action valable. */
+function parseServiceAction(action) {
+  const m = /^\s*([a-z0-9_]+)\.([a-z0-9_]+)\s*$/i.exec(String(action ?? ""));
+  return m ? { domain: m[1], service: m[2] } : null;
+}
+
+/**
+ * Appel d'action qui active le planning `scheduleName` : {domain, service, data}, ou null si impossible.
+ * - `activate_action` (ex. script.chauffage_choisir_planning) : data = {[activate_field]: nom} ;
+ * - sinon netatmo.set_schedule sur le thermostat (climate ayant selected_schedule_id), s'il existe.
+ */
+function activationCall(config, scheduleName, climateId) {
+  const cfg = config || {};
+  if (cfg.activate_action !== undefined && cfg.activate_action !== null && String(cfg.activate_action).trim() !== "") {
+    const act = parseServiceAction(cfg.activate_action);
+    if (!act) return null;
+    const field = String(cfg.activate_field ?? "").trim() || DEFAULT_ACTIVATE_FIELD;
+    return { domain: act.domain, service: act.service, data: { [field]: scheduleName } };
+  }
+  if (!climateId) return null;
+  return { domain: "netatmo", service: "set_schedule", data: { entity_id: climateId, schedule_name: scheduleName } };
+}
+
+/** L'activation est-elle possible (option show_activate + action configurée ou thermostat trouvé) ? */
+const canActivate = (config, climateId) => (config || {}).show_activate !== false && activationCall(config, "", climateId) !== null;
+
+/**
+ * Bouton « Valider ce planning » visible ? Oui pour un planning affiché (aperçu) qui n'est pas
+ * le planning actif, hors édition ; toujours visible (désactivé) pendant une activation en cours.
+ */
+function showActivateButton({ config, entity, editing, pending, climateId }) {
+  if (!entity || editing) return false;
+  if (pending) return true;
+  return !entity.attributes.active && canActivate(config, climateId);
+}
+
+/**
+ * État d'une activation demandée ({since, error}) au vu du capteur du planning :
+ * null (aucune), "pending", "confirmed" (attribut active vrai), "timeout" (90 s) ou "error".
+ */
+function activationState(entry, entity, now) {
+  if (!entry) return null;
+  if (entity && entity.attributes && entity.attributes.active) return "confirmed";
+  if (entry.error) return "error";
+  if (now - entry.since >= ACTIVATE_TIMEOUT_MS) return "timeout";
+  return "pending";
+}
+
 const EditorLogic = {
   CARD_VERSION,
+  ACTIVATE_TIMEOUT_MS,
+  ACTIVATE_TIMEOUT_MSG,
+  parseServiceAction,
+  activationCall,
+  canActivate,
+  showActivateButton,
+  activationState,
   foldName,
   selectorMode,
   sortSchedules,
@@ -636,6 +700,8 @@ class NetatmoScheduleCard extends BaseElement {
     this._selected = config.entity || PICKS.get(pickKey(this._config)) || null;
     this._sig = null;
     this._edit = null;
+    // Activations en cours, par entity_id : survivent aux rendus (mises à jour de hass)
+    if (!this._acts) this._acts = new Map();
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
   }
 
@@ -680,7 +746,9 @@ class NetatmoScheduleCard extends BaseElement {
       title: "Titre",
       selector: "Choix du planning (sans planning imposé)",
       editable: "Autoriser la modification (crayon)",
-      show_activate: "Bouton « Activer ce planning »",
+      show_activate: "Bouton « Valider ce planning »",
+      activate_action: "Action d'activation (ex. script.chauffage_choisir_planning ; vide : netatmo.set_schedule)",
+      activate_field: "Champ du nom du planning (défaut : schedule_name)",
       color_mode: "Couleurs",
     };
     return {
@@ -708,6 +776,8 @@ class NetatmoScheduleCard extends BaseElement {
             { name: "show_activate", selector: { boolean: {} } },
           ],
         },
+        { name: "activate_action", selector: { text: {} } },
+        { name: "activate_field", selector: { text: {} } },
         {
           name: "color_mode",
           selector: {
@@ -735,10 +805,12 @@ class NetatmoScheduleCard extends BaseElement {
 
   set hass(hass) {
     this._hass = hass;
+    this._checkActivations();
     // En édition, l'état local prime : on ne redessine pas à chaque mise à jour du capteur
     if (this._edit) return;
     const entities = this._entities();
-    const sig = entities.map((e) => `${e.entity_id}:${e.last_updated}`).join("|") + `|${this._selected}|${this._flash || ""}`;
+    const acts = [...this._acts].map(([id, a]) => `${id}${a.error ? "!" : "~"}`).join(",");
+    const sig = entities.map((e) => `${e.entity_id}:${e.last_updated}`).join("|") + `|${this._selected}|${this._flash || ""}|${acts}`;
     if (sig === this._sig) return;
     // Menu déroulant ouvert/focalisé (liste native affichée sur tablette) : on ne le détruit pas
     // sous le doigt ; le rendu est rejoué à la sortie du menu.
@@ -767,12 +839,16 @@ class NetatmoScheduleCard extends BaseElement {
       return;
     }
     if (!id || id === this._selected) return;
+    if (this._activating()) return; // menu désactivé pendant une activation ; garde-fou
+    // Les erreurs d'activation affichées concernent l'ancien aperçu : on les oublie
+    for (const [k, a] of this._acts) if (a.error) this._acts.delete(k);
     this._selected = id;
     PICKS.set(pickKey(this._config), id);
     this._refresh();
   }
 
   _refresh() {
+    if (!this._hass) return;
     this._sig = null;
     if (this._edit) return this._render(this._entities());
     this._forcing = true;
@@ -800,13 +876,74 @@ class NetatmoScheduleCard extends BaseElement {
     );
   }
 
-  _activate(st) {
-    const climate = this._climateFor();
-    if (!climate) return;
-    this._hass.callService("netatmo", "set_schedule", {
-      entity_id: climate.entity_id,
-      schedule_name: st.attributes.schedule_name,
-    });
+  /** Thermostat utilisé par défaut, seulement sans `activate_action`. */
+  _climateId() {
+    if (this._config.activate_action) return null;
+    const c = this._climateFor();
+    return c ? c.entity_id : null;
+  }
+
+  /** Une activation attend la confirmation de Netatmo. */
+  _activating() {
+    for (const a of this._acts.values()) if (!a.error) return true;
+    return false;
+  }
+
+  _setFlash(msg) {
+    this._flash = msg;
+    clearTimeout(this._flashTimer);
+    this._flashTimer = setTimeout(() => {
+      this._flash = null;
+      this._refresh();
+    }, 5000);
+  }
+
+  /** Suit les activations en cours : confirmée (capteur actif), délai dépassé, planning disparu. */
+  _checkActivations() {
+    if (!this._acts.size || !this._hass) return;
+    const now = Date.now();
+    for (const [id, a] of [...this._acts]) {
+      const st = this._hass.states[id];
+      const state = activationState(a, st, now);
+      if (!st || state === "confirmed") {
+        clearTimeout(a.timer);
+        this._acts.delete(id);
+        if (st) {
+          this._setFlash(`Planning « ${st.attributes.schedule_name ?? a.name} » activé`);
+          if (!this._edit) {
+            this._selected = id;
+            PICKS.set(pickKey(this._config), id);
+          }
+        }
+      } else if (state === "timeout") {
+        clearTimeout(a.timer);
+        a.error = ACTIVATE_TIMEOUT_MSG;
+      }
+    }
+  }
+
+  /** « Valider ce planning » : appelle l'action, puis attend que le capteur passe à active: true. */
+  async _activate(st) {
+    if (this._edit || this._activating() || st.attributes.active) return;
+    if (this._config.show_activate === false) return;
+    const id = st.entity_id;
+    const name = st.attributes.schedule_name;
+    const call = activationCall(this._config, name, this._climateId());
+    if (!call) return;
+    const old = this._acts.get(id);
+    if (old) clearTimeout(old.timer);
+    const entry = { name, since: Date.now(), error: null };
+    entry.timer = setTimeout(() => this._refresh(), ACTIVATE_TIMEOUT_MS + 50);
+    this._acts.set(id, entry);
+    this._refresh();
+    try {
+      await this._hass.callService(call.domain, call.service, call.data);
+    } catch (err) {
+      if (this._acts.get(id) !== entry) return;
+      clearTimeout(entry.timer);
+      entry.error = `Échec de l'activation : ${(err && (err.message || err.error || err.code)) || String(err)}`;
+      this._refresh();
+    }
   }
 
   /**
@@ -906,12 +1043,7 @@ class NetatmoScheduleCard extends BaseElement {
       return;
     }
     this._edit = null;
-    this._flash = "Enregistré";
-    clearTimeout(this._flashTimer);
-    this._flashTimer = setTimeout(() => {
-      this._flash = null;
-      this._refresh();
-    }, 5000);
+    this._setFlash("Enregistré");
     this._refresh();
   }
 
@@ -951,18 +1083,47 @@ class NetatmoScheduleCard extends BaseElement {
     const nowMin = now.getHours() * 60 + now.getMinutes();
 
     const lockMsg = "Enregistrez ou annulez les modifications pour changer de planning";
+    const busyMsg = "Activation en cours : attendez la confirmation de Netatmo";
+
+    // Activation (v1.1.0) : le menu ne fait qu'afficher un aperçu ; « Valider ce planning » l'active
+    const act = this._acts.get(current.entity_id);
+    const actPending = !!(act && !act.error);
+    const busy = this._activating();
+    const lock = ed ? `disabled title="${lockMsg}"` : busy ? `disabled title="${busyMsg}"` : "";
+    const actBtn = showActivateButton({
+      config: this._config,
+      entity: current,
+      editing: !!ed,
+      pending: actPending,
+      climateId: this._climateId(),
+    })
+      ? `<button class="act-btn" ${actPending ? 'disabled aria-busy="true"' : ""} aria-label="${esc(
+          `Valider le planning ${a.schedule_name ?? ""}`
+        )}">${actPending ? '<span class="spin"></span>Activation…' : '<ha-icon icon="mdi:check-circle"></ha-icon>Valider ce planning'}</button>`
+      : "";
+    const actErr = act && act.error && !ed ? `<div class="act-err" role="alert"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${esc(act.error)}</div>` : "";
+    let note = "";
+    if (entities.length > 1 && !ed && !a.active) {
+      const activeSt = entities.find((e) => e.attributes.active);
+      note = `<div class="preview-note">Aperçu — ${
+        activeSt
+          ? `planning actif : <span class="dot" aria-hidden="true"></span><b>${esc(activeSt.attributes.schedule_name)}</b>`
+          : "aucun planning actif"
+      }</div>`;
+    }
+
     let picker = "";
     if (entities.length > 1 && this._config.selector === "tabs") {
-      picker = `<div class="tabs" role="tablist">${entities
+      picker = `<div class="picker-wrap"><div class="tabs" role="tablist">${entities
         .map(
           (e) =>
             `<button class="tab ${e.entity_id === current.entity_id ? "sel" : ""}" role="tab" aria-selected="${
               e.entity_id === current.entity_id
-            }" data-id="${esc(e.entity_id)}" ${ed ? `disabled title="${lockMsg}"` : ""}>${
+            }" data-id="${esc(e.entity_id)}" ${lock}>${
               e.attributes.active ? '<span class="dot"></span>' : ""
             }${esc(e.attributes.schedule_name)}</button>`
         )
-        .join("")}</div>`;
+        .join("")}</div>${actBtn ? `<div class="picker-row tabs-act">${actBtn}</div>` : ""}${note}${actErr}</div>`;
     } else if (entities.length > 1) {
       const options = sortSchedules(entities)
         .map(
@@ -972,11 +1133,13 @@ class NetatmoScheduleCard extends BaseElement {
             )}</option>`
         )
         .join("");
-      picker = `<div class="picker${ed ? " locked" : ""}${a.active ? " is-active" : ""}">
-          <span class="picker-dot" aria-hidden="true"></span>
-          <select class="picker-select" aria-label="Planning affiché" ${ed ? `disabled title="${lockMsg}"` : ""}>${options}</select>
-          <span class="picker-chev" aria-hidden="true"></span>
-        </div>`;
+      picker = `<div class="picker-wrap"><div class="picker-row">
+          <div class="picker${lock ? " locked" : ""}${a.active ? " is-active" : ""}">
+            <span class="picker-dot" aria-hidden="true"></span>
+            <select class="picker-select" aria-label="Planning affiché" ${lock}>${options}</select>
+            <span class="picker-chev" aria-hidden="true"></span>
+          </div>${actBtn}
+        </div>${note}${actErr}</div>`;
     }
 
     const canEdit = this._config.editable !== false && !ed;
@@ -988,7 +1151,7 @@ class NetatmoScheduleCard extends BaseElement {
              aria-label="Annuler la dernière modification"><ha-icon icon="mdi:undo-variant"></ha-icon></button>
            <button class="icon-btn cancel" ${ed.saving ? "disabled" : ""} title="Quitter l'édition" aria-label="Quitter l'édition"><ha-icon icon="mdi:close"></ha-icon></button>
          </div>`
-      : this._config.title || canEdit
+      : this._config.title || canEdit || this._flash
       ? `<div class="head">
            <div class="title">${esc(this._config.title || "")}</div>
            ${this._flash ? `<span class="flash"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(this._flash)}</span>` : ""}
@@ -1084,9 +1247,8 @@ class NetatmoScheduleCard extends BaseElement {
           }</div>
              <span class="badge on">Actif</span>
            </div>`
-        : `<div class="now-box"><span class="badge">Inactif</span>${
-            this._config.show_activate && this._climateFor() ? `<button class="act">Activer ce planning</button>` : ""
-          }</div>`;
+        : // Un seul planning (pas de menu) : le bouton « Valider » reste dans l'encadré
+          `<div class="now-box"><span class="badge">Inactif</span>${picker ? "" : actBtn}</div>${picker ? "" : actErr}`;
     }
 
     let editTop = "";
@@ -1282,7 +1444,7 @@ class NetatmoScheduleCard extends BaseElement {
     on(".picker-select", "blur", () => {
       if (this._deferred) this._refresh();
     });
-    on(".act", "click", () => this._activate(current));
+    on(".act-btn", "click", () => this._activate(current));
     on(".edit", "click", () => this._startEdit(current));
 
     const ed = this._edit;
@@ -1505,8 +1667,31 @@ const STYLE = `
   .badge { padding: 2px 10px; border-radius: 999px; font-size: .75em; font-weight: 500;
            background: var(--secondary-background-color, rgba(127,127,127,.12)); color: var(--secondary-text-color); }
   .badge.on { background: rgba(76,175,125,.15); color: #4caf7d; }
-  .act { border: 1px solid var(--primary-color); background: none; color: var(--primary-color);
-         border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: .85em; min-height: 32px; }
+  /* ---------- aperçu + « Valider ce planning » (v1.1.0) ---------- */
+  .picker-wrap { container-type: inline-size; margin-bottom: 14px; }
+  .picker-wrap .picker, .picker-wrap .tabs { margin-bottom: 0; }
+  .picker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .picker-row .picker { flex: 1 1 180px; min-width: 0; }
+  .tabs-act { margin-top: 10px; }
+  .act-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+         height: 44px; padding: 0 16px; border-radius: 12px; cursor: pointer; white-space: nowrap;
+         font: inherit; font-size: .95em; font-weight: 500; border: 1px solid var(--primary-color);
+         background: var(--primary-color); color: var(--text-primary-color, #fff);
+         touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: filter .15s, opacity .15s; }
+  .act-btn:hover:not(:disabled) { filter: brightness(1.08); }
+  .act-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 40%, transparent); }
+  .act-btn ha-icon { --mdc-icon-size: 20px; }
+  .act-btn:disabled { cursor: progress; opacity: .75; }
+  .now-box .act-btn { margin-left: auto; }
+  @container (max-width: 359px) { .picker-row .act-btn { flex: 1 1 100%; } }
+  .preview-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 6px 2px 0;
+         font-size: .8em; color: var(--secondary-text-color); }
+  .preview-note .dot { margin: 0 0 0 2px; }
+  .preview-note b { font-weight: 500; color: var(--primary-text-color); }
+  .act-err { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding: 6px 10px; border-radius: 10px;
+         font-size: .85em; color: var(--error-color, #db4437); background: rgba(219,68,55,.08); }
+  .act-err ha-icon { --mdc-icon-size: 18px; flex: none; }
+  .now-box + .act-err { margin: -6px 0 14px; }
   .row { display: flex; align-items: center; gap: 10px; margin: 5px 0; }
   .day { width: 30px; font-size: .8em; color: var(--secondary-text-color); }
   .row.today .day { color: var(--primary-color); font-weight: 600; }
