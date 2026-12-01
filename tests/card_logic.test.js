@@ -389,3 +389,73 @@ test("texte des créneaux lisible : blanc, brun sombre seulement sur l'ambre Con
   assert.equal(L.textColorOn("rgb(236,156,84)"), L.TEXT_DARK, "rgb() reconnu");
   assert.equal(L.textColorOn("var(--x)"), L.TEXT_LIGHT, "couleur inconnue : blanc");
 });
+
+/* ---------------- v1.0.2 : choix du planning (menu déroulant) ---------------- */
+
+const sched = (name, active = false) => ({
+  entity_id: `sensor.plannings_netatmo_${L.foldName(name).replace(/[^a-z0-9]+/g, "_")}`,
+  attributes: { netatmo_schedule: true, schedule_name: name, active },
+});
+const MES_PLANNINGS = () => [
+  sched("Travail", true),
+  sched("Matin"),
+  sched("Alamaison"),
+  sched("optimal"),
+  sched("Standard avec poele"),
+  sched("Standard avec poele WE"),
+  sched("Test Claude"),
+  sched("Test Claude (copie)"),
+];
+
+test("menu : planning actif en premier, puis alphabétique (accents/majuscules ignorés)", () => {
+  const names = L.sortSchedules(MES_PLANNINGS()).map((e) => e.attributes.schedule_name);
+  assert.deepEqual(names, [
+    "Travail",
+    "Alamaison",
+    "Matin",
+    "optimal",
+    "Standard avec poele",
+    "Standard avec poele WE",
+    "Test Claude",
+    "Test Claude (copie)",
+  ]);
+  // Accents et majuscules : « Éco » se range avec les « e », « été » avant « Zèbre »
+  const others = [sched("Zèbre"), sched("été"), sched("Eco nuit"), sched("Éco"), sched("absent")];
+  assert.deepEqual(
+    L.sortSchedules(others).map((e) => e.attributes.schedule_name),
+    ["absent", "Éco", "Eco nuit", "été", "Zèbre"]
+  );
+  // Aucun planning actif : purement alphabétique ; entrée non modifiée
+  const list = MES_PLANNINGS().map((e) => ({ ...e, attributes: { ...e.attributes, active: false } }));
+  const before = list.map((e) => e.entity_id);
+  assert.equal(L.sortSchedules(list)[0].attributes.schedule_name, "Alamaison");
+  assert.deepEqual(list.map((e) => e.entity_id), before, "tri sans effet de bord");
+  assert.deepEqual(L.sortSchedules([]), []);
+});
+
+test("menu : libellé « · actif » sur le planning actif seulement", () => {
+  const [travail, matin] = MES_PLANNINGS();
+  assert.equal(L.scheduleOptionLabel(travail), "Travail · actif");
+  assert.equal(L.scheduleOptionLabel(matin), "Matin");
+});
+
+test("sélection par défaut : actif, sinon mémorisé s'il existe encore", () => {
+  const list = MES_PLANNINGS();
+  assert.equal(L.defaultSelection(list, null), "sensor.plannings_netatmo_travail");
+  assert.equal(L.defaultSelection(list, "sensor.plannings_netatmo_matin"), "sensor.plannings_netatmo_matin");
+  // Planning mémorisé disparu : retour au planning actif
+  assert.equal(L.defaultSelection(list, "sensor.plannings_netatmo_supprime"), "sensor.plannings_netatmo_travail");
+  // Aucun actif : premier de la liste ; liste vide : null
+  const none = list.map((e) => ({ ...e, attributes: { ...e.attributes, active: false } }));
+  assert.equal(L.defaultSelection(none, null), none[0].entity_id);
+  assert.equal(L.defaultSelection([], "x"), null);
+});
+
+test("option selector : dropdown par défaut, tabs pour revenir aux onglets", () => {
+  assert.equal(L.selectorMode({}), "dropdown");
+  assert.equal(L.selectorMode(undefined), "dropdown");
+  assert.equal(L.selectorMode({ selector: "dropdown" }), "dropdown");
+  assert.equal(L.selectorMode({ selector: "tabs" }), "tabs");
+  assert.equal(L.selectorMode({ selector: "TABS" }), "tabs");
+  assert.equal(L.selectorMode({ selector: "autre" }), "dropdown", "valeur inconnue : menu déroulant");
+});

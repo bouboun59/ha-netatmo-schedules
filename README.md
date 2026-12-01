@@ -10,7 +10,7 @@ L'intégration Netatmo officielle n'expose que le nom des plannings ; celle-ci r
   - `zones` : zones du planning avec consigne par pièce
   - `days` : détail jour par jour (`lundi` … `dimanche`) avec `start`, `end`, `zone`, `temperature`
 - **une carte dashboard** `custom:netatmo-schedule-card` : grille de la semaine colorée par zone,
-  onglets pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning »,
+  menu déroulant (ou onglets) pour passer d'un planning à l'autre, repère « maintenant », bouton « Activer ce planning »,
   et **éditeur visuel** (v0.4.0) pour modifier créneaux et consignes depuis la carte, et y ajouter
   des zones (v0.4.1).
 - **une action** `netatmo_schedules.refresh` : force la relecture des plannings depuis le cloud
@@ -34,6 +34,7 @@ La carte est chargée automatiquement (pas de ressource à ajouter).
 type: custom:netatmo-schedule-card
 title: Chauffage
 # entity: sensor.plannings_netatmo_travail   # optionnel : un seul planning
+# selector: tabs                             # onglets au lieu du menu déroulant (défaut : dropdown)
 # show_activate: false                       # masque le bouton « Activer ce planning »
 # editable: false                            # masque le bouton « Modifier » (éditeur visuel)
 # color_mode: temperature                    # ancien rendu : dégradé selon la consigne (défaut : zone)
@@ -41,11 +42,28 @@ title: Chauffage
 #   Nuit: "#5b7fd6"
 ```
 
-Sans `entity`, la carte affiche tous les plannings en onglets et ouvre le planning actif.
+Sans `entity`, la carte propose tous les plannings et ouvre le planning actif.
+
+### Choix du planning (v1.0.2)
+
+Par défaut (`selector: dropdown`), un **menu déroulant** compact remplace les onglets en haut de
+la carte — pratique avec beaucoup de plannings, sur téléphone comme sur tablette murale :
+
+- la liste commence par le **planning actif** (« Travail · actif », pastille verte dans le menu),
+  puis les autres par ordre alphabétique (sans tenir compte des accents ni des majuscules) ;
+- c'est un `<select>` natif (liste système au doigt, cible de 44 px), aux couleurs du thème HA,
+  clair ou sombre ;
+- le dernier planning choisi est **mémorisé le temps de la page** (pas de stockage persistant) ;
+  s'il disparaît, la carte revient au planning actif ;
+- en **mode édition**, le menu est verrouillé : enregistrez ou annulez d'abord vos modifications
+  (elles ne sont jamais perdues par un changement de planning).
+
+`selector: tabs` rétablit les onglets (ordre alphabétique, pastille sur le planning actif) ; ils
+sont eux aussi verrouillés pendant l'édition. L'option est proposée dans le formulaire de la carte.
 
 La carte se configure aussi **sans YAML** : *Modifier le tableau de bord → Ajouter une carte →
-Planning Netatmo* propose un formulaire (planning, titre, modification autorisée, bouton
-« Activer », mode de couleur). Seule l'option `colors` reste en YAML.
+Planning Netatmo* propose un formulaire (planning, titre, choix du planning en menu ou en
+onglets, modification autorisée, bouton « Activer », mode de couleur). Seule l'option `colors` reste en YAML.
 
 ### Couleurs (v1.0.1)
 
@@ -77,8 +95,8 @@ Les créneaux sont jointifs, séparés par une fine ligne `rgba(13,22,38,.55)`.
 
 ### Mise en production (v1.0.0)
 
-Configuration conseillée pour le tableau de bord principal (tous les plannings en onglets,
-éditeur actif) et pour une tablette murale (lecture seule) :
+Configuration conseillée pour le tableau de bord principal (tous les plannings dans le menu
+déroulant, éditeur actif) et pour une tablette murale (lecture seule) :
 
 ```yaml
 # Tableau de bord principal
@@ -97,7 +115,7 @@ Dans une vue **Sections**, la carte prend toute la largeur par défaut (12 colon
 
 ### Éditeur visuel
 
-Le bouton **crayon** de l'en-tête modifie le planning affiché (onglet courant), directement
+Le bouton **crayon** de l'en-tête modifie le planning affiché (choisi dans le menu), directement
 dans la grille de la semaine. Option `editable: false` pour le masquer (ex. tablette murale
 en lecture seule).
 
@@ -146,11 +164,11 @@ title: Test éditeur
 show_activate: false
 ```
 
-La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.0.1`) : après une
+La carte est servie avec un paramètre de version (`netatmo-schedule-card.js?v=1.0.2`) : après une
 mise à jour de l'intégration et un redémarrage, le navigateur charge la nouvelle version (au besoin,
 vider le cache de l'appli mobile / de la tablette). Si vous aviez ajouté la carte vous-même comme
 ressource de tableau de bord, supprimez cette ressource : elle n'est pas nécessaire et peut rester
-en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.0.1`).
+en cache. La version chargée s'affiche dans la console du navigateur (`NETATMO-SCHEDULE-CARD 1.0.2`).
 
 ## Écrire des plannings (actions)
 

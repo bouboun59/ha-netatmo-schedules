@@ -3,7 +3,8 @@
  * Fournie par l'intégration netatmo_schedules (chargée automatiquement).
  *
  * type: custom:netatmo-schedule-card
- * entity: sensor.xxx          # optionnel : sinon, onglets avec tous les plannings
+ * entity: sensor.xxx          # optionnel : sinon, tous les plannings, au choix
+ * selector: dropdown         # optionnel : dropdown (menu déroulant, défaut) ou tabs (onglets)
  * title: Chauffage            # optionnel
  * show_activate: true         # optionnel : bouton « Activer ce planning »
  * editable: true              # optionnel : bouton « Modifier » (éditeur visuel)
@@ -12,7 +13,7 @@
  *   Nuit: "#5b7fd6"
  */
 
-const CARD_VERSION = "1.0.1"; // = VERSION de const.py (URL de la ressource ?v=…)
+const CARD_VERSION = "1.0.2"; // = VERSION de const.py (URL de la ressource ?v=…)
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 const DAY_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MIN_TEMP = 7;
@@ -523,8 +524,57 @@ function describeChanges(orig, edit) {
   return lines;
 }
 
+/* ---------------- choix du planning affiché (sans `entity`) ---------------- */
+
+/** Nom replié pour le tri : sans accents ni majuscules. */
+const foldName = (s) =>
+  String(s ?? "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .trim();
+
+/** Mode du sélecteur : `tabs` (onglets, comportement historique) ou `dropdown` (défaut). */
+const selectorMode = (config) => (config && String(config.selector).toLowerCase() === "tabs" ? "tabs" : "dropdown");
+
+/** Ordre alphabétique insensible aux accents et aux majuscules (départage stable sur le nom brut). */
+function cmpScheduleName(a, b) {
+  const na = String(a.attributes.schedule_name ?? "");
+  const nb = String(b.attributes.schedule_name ?? "");
+  const fa = foldName(na);
+  const fb = foldName(nb);
+  if (fa !== fb) return fa < fb ? -1 : 1;
+  return na < nb ? -1 : na > nb ? 1 : String(a.entity_id).localeCompare(String(b.entity_id));
+}
+
+/** Plannings du menu déroulant : planning actif en premier, puis ordre alphabétique. */
+function sortSchedules(entities) {
+  return [...(entities || [])].sort((a, b) => {
+    const d = (b.attributes.active ? 1 : 0) - (a.attributes.active ? 1 : 0);
+    return d || cmpScheduleName(a, b);
+  });
+}
+
+/**
+ * Planning affiché : le dernier choisi (mémorisé pour la session de la page) s'il existe encore,
+ * sinon le planning actif, sinon le premier.
+ */
+function defaultSelection(entities, remembered) {
+  if (!entities || !entities.length) return null;
+  if (remembered && entities.some((e) => e.entity_id === remembered)) return remembered;
+  return (entities.find((e) => e.attributes.active) || entities[0]).entity_id;
+}
+
+/** Libellé d'une option du menu : « Travail · actif ». */
+const scheduleOptionLabel = (e) => `${e.attributes.schedule_name ?? e.entity_id}${e.attributes.active ? " · actif" : ""}`;
+
 const EditorLogic = {
   CARD_VERSION,
+  foldName,
+  selectorMode,
+  sortSchedules,
+  defaultSelection,
+  scheduleOptionLabel,
   DAYS,
   ZONE_COLORS,
   CUSTOM_COLORS,
@@ -576,10 +626,14 @@ if (typeof module !== "undefined" && module.exports) module.exports = EditorLogi
 
 const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 
+// Dernier planning choisi, par carte (clé = titre), mémorisé le temps de la page (pas de stockage)
+const PICKS = new Map();
+const pickKey = (config) => `pick:${(config && config.title) || ""}`;
+
 class NetatmoScheduleCard extends BaseElement {
   setConfig(config) {
-    this._config = { show_activate: true, editable: true, color_mode: "zone", ...config };
-    this._selected = config.entity || null;
+    this._config = { show_activate: true, editable: true, color_mode: "zone", ...config, selector: selectorMode(config) };
+    this._selected = config.entity || PICKS.get(pickKey(this._config)) || null;
     this._sig = null;
     this._edit = null;
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
@@ -604,7 +658,7 @@ class NetatmoScheduleCard extends BaseElement {
     }
     // Rafraîchit le repère « maintenant » chaque minute (pas pendant l'édition)
     this._timer = setInterval(() => {
-      if (!this._hass || this._edit) return;
+      if (!this._hass || this._edit || this._pickerBusy()) return;
       this._sig = null;
       this.hass = this._hass;
     }, 60000);
@@ -622,8 +676,9 @@ class NetatmoScheduleCard extends BaseElement {
   // Éditeur de configuration graphique (ajout de la carte depuis le tableau de bord)
   static getConfigForm() {
     const labels = {
-      entity: "Planning (vide : tous les plannings, en onglets)",
+      entity: "Planning (vide : tous les plannings, au choix)",
       title: "Titre",
+      selector: "Choix du planning (sans planning imposé)",
       editable: "Autoriser la modification (crayon)",
       show_activate: "Bouton « Activer ce planning »",
       color_mode: "Couleurs",
@@ -632,6 +687,19 @@ class NetatmoScheduleCard extends BaseElement {
       schema: [
         { name: "entity", selector: { entity: { domain: "sensor", integration: "netatmo_schedules" } } },
         { name: "title", selector: { text: {} } },
+        {
+          name: "selector",
+          default: "dropdown",
+          selector: {
+            select: {
+              mode: "dropdown",
+              options: [
+                { value: "dropdown", label: "Menu déroulant (compact)" },
+                { value: "tabs", label: "Onglets" },
+              ],
+            },
+          },
+        },
         {
           name: "",
           type: "grid",
@@ -672,14 +740,47 @@ class NetatmoScheduleCard extends BaseElement {
     const entities = this._entities();
     const sig = entities.map((e) => `${e.entity_id}:${e.last_updated}`).join("|") + `|${this._selected}|${this._flash || ""}`;
     if (sig === this._sig) return;
+    // Menu déroulant ouvert/focalisé (liste native affichée sur tablette) : on ne le détruit pas
+    // sous le doigt ; le rendu est rejoué à la sortie du menu.
+    if (!this._forcing && this._pickerBusy()) {
+      this._deferred = true;
+      return;
+    }
+    this._deferred = false;
     this._sig = sig;
     this._render(entities);
   }
 
+  /** Le menu déroulant des plannings a le focus (liste potentiellement ouverte). */
+  _pickerBusy() {
+    const root = this.shadowRoot;
+    const el = root && root.activeElement;
+    return !!(el && el.classList && el.classList.contains("picker-select"));
+  }
+
+  /** Change de planning affiché (menu ou onglet), sans jamais perdre une édition en cours. */
+  _pick(id) {
+    if (this._edit) {
+      // Le sélecteur est désactivé en édition ; garde-fou si un changement passe malgré tout
+      if (this._payload()) this._edit.errors = ["Enregistrez ou annulez vos modifications avant de changer de planning."];
+      this._refresh();
+      return;
+    }
+    if (!id || id === this._selected) return;
+    this._selected = id;
+    PICKS.set(pickKey(this._config), id);
+    this._refresh();
+  }
+
   _refresh() {
     this._sig = null;
-    if (this._edit) this._render(this._entities());
-    else this.hass = this._hass;
+    if (this._edit) return this._render(this._entities());
+    this._forcing = true;
+    try {
+      this.hass = this._hass;
+    } finally {
+      this._forcing = false;
+    }
   }
 
   _entities() {
@@ -836,7 +937,10 @@ class NetatmoScheduleCard extends BaseElement {
     let current = entities.find((e) => e.entity_id === (this._edit ? this._edit.entity_id : this._selected));
     if (!current) {
       if (this._edit) this._edit = null;
-      current = entities.find((e) => e.attributes.active) || entities[0];
+      // Planning mémorisé disparu (supprimé, renommé…) : on revient au planning actif
+      const key = pickKey(this._config);
+      if (PICKS.has(key) && !entities.some((e) => e.entity_id === PICKS.get(key))) PICKS.delete(key);
+      current = entities.find((e) => e.entity_id === defaultSelection(entities, PICKS.get(key)));
     }
     this._selected = current.entity_id;
     const a = current.attributes;
@@ -846,17 +950,34 @@ class NetatmoScheduleCard extends BaseElement {
     const todayIdx = (now.getDay() + 6) % 7;
     const nowMin = now.getHours() * 60 + now.getMinutes();
 
-    const tabs =
-      entities.length > 1 && !ed
-        ? `<div class="tabs">${entities
-            .map(
-              (e) =>
-                `<button class="tab ${e.entity_id === current.entity_id ? "sel" : ""}" data-id="${esc(e.entity_id)}">${
-                  e.attributes.active ? '<span class="dot"></span>' : ""
-                }${esc(e.attributes.schedule_name)}</button>`
-            )
-            .join("")}</div>`
-        : "";
+    const lockMsg = "Enregistrez ou annulez les modifications pour changer de planning";
+    let picker = "";
+    if (entities.length > 1 && this._config.selector === "tabs") {
+      picker = `<div class="tabs" role="tablist">${entities
+        .map(
+          (e) =>
+            `<button class="tab ${e.entity_id === current.entity_id ? "sel" : ""}" role="tab" aria-selected="${
+              e.entity_id === current.entity_id
+            }" data-id="${esc(e.entity_id)}" ${ed ? `disabled title="${lockMsg}"` : ""}>${
+              e.attributes.active ? '<span class="dot"></span>' : ""
+            }${esc(e.attributes.schedule_name)}</button>`
+        )
+        .join("")}</div>`;
+    } else if (entities.length > 1) {
+      const options = sortSchedules(entities)
+        .map(
+          (e) =>
+            `<option value="${esc(e.entity_id)}" ${e.entity_id === current.entity_id ? "selected" : ""}>${esc(
+              scheduleOptionLabel(e)
+            )}</option>`
+        )
+        .join("");
+      picker = `<div class="picker${ed ? " locked" : ""}${a.active ? " is-active" : ""}">
+          <span class="picker-dot" aria-hidden="true"></span>
+          <select class="picker-select" aria-label="Planning affiché" ${ed ? `disabled title="${lockMsg}"` : ""}>${options}</select>
+          <span class="picker-chev" aria-hidden="true"></span>
+        </div>`;
+    }
 
     const canEdit = this._config.editable !== false && !ed;
     const header = ed
@@ -982,7 +1103,7 @@ class NetatmoScheduleCard extends BaseElement {
       <style>${STYLE}</style>
       <ha-card class="${ed ? "editing" : ""}">
         ${header}
-        ${tabs}
+        ${picker}
         ${status}
         ${editTop}
         ${rows}
@@ -1156,9 +1277,10 @@ class NetatmoScheduleCard extends BaseElement {
     const root = this.shadowRoot;
     const on = (sel, ev, fn) => root.querySelectorAll(sel).forEach((el) => el.addEventListener(ev, (e) => fn(el, e)));
 
-    on(".tab", "click", (b) => {
-      this._selected = b.dataset.id;
-      this._refresh();
+    on(".tab", "click", (b) => this._pick(b.dataset.id));
+    on(".picker-select", "change", (s) => this._pick(s.value));
+    on(".picker-select", "blur", () => {
+      if (this._deferred) this._refresh();
     });
     on(".act", "click", () => this._activate(current));
     on(".edit", "click", () => this._startEdit(current));
@@ -1351,6 +1473,31 @@ const STYLE = `
   .tab.sel { background: var(--primary-color); color: var(--text-primary-color, #fff); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: #4caf7d; margin-right: 6px; }
   .tab.sel .dot { background: currentColor; }
+  .tab:disabled { opacity: .5; cursor: not-allowed; }
+  /* ---------- menu déroulant des plannings (v1.0.2) ---------- */
+  .picker { position: relative; display: flex; align-items: center; margin-bottom: 14px; max-width: 100%; }
+  .picker-select { -webkit-appearance: none; appearance: none; width: 100%; min-width: 0; box-sizing: border-box;
+         min-height: 44px; margin: 0; padding: 0 44px 0 34px; border-radius: 12px; cursor: pointer;
+         font: inherit; font-size: 16px; font-weight: 500; line-height: 44px; /* 16px : pas de zoom iOS au toucher */
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+         color: var(--primary-text-color);
+         background: color-mix(in srgb, var(--primary-color) 8%, var(--card-background-color, var(--ha-card-background, transparent)));
+         border: 1px solid color-mix(in srgb, var(--primary-color) 28%, var(--divider-color, rgba(127,127,127,.3)));
+         color-scheme: light dark; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+         transition: border-color .15s, box-shadow .15s, background .15s; }
+  .picker-select:hover { border-color: color-mix(in srgb, var(--primary-color) 55%, var(--divider-color, transparent)); }
+  .picker-select:focus { outline: none; }
+  .picker-select:focus-visible, .picker-select:focus { border-color: var(--primary-color);
+         box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 35%, transparent); }
+  .picker-select option { color: var(--primary-text-color); background: var(--card-background-color, var(--primary-background-color, #fff)); font-weight: 400; }
+  .picker-select:disabled { cursor: not-allowed; opacity: .6; }
+  .picker-dot { position: absolute; left: 14px; top: 50%; width: 9px; height: 9px; margin-top: -4.5px; border-radius: 50%;
+         pointer-events: none; box-sizing: border-box; border: 2px solid var(--secondary-text-color); opacity: .7; }
+  .picker.is-active .picker-dot { border: none; opacity: 1; background: #4caf7d; box-shadow: 0 0 0 3px rgba(76,175,125,.22); }
+  /* Chevron dessiné en CSS : pas de dépendance à ha-icon */
+  .picker-chev { position: absolute; right: 18px; top: 50%; width: 8px; height: 8px; margin-top: -6px; pointer-events: none;
+         border-right: 2px solid var(--secondary-text-color); border-bottom: 2px solid var(--secondary-text-color); transform: rotate(45deg); }
+  .picker.locked .picker-chev { opacity: .4; }
   .now-box { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
   .big { font-size: 2em; font-weight: 300; line-height: 1; }
   .now-txt { display: flex; flex-direction: column; flex: 1; font-size: .9em; color: var(--secondary-text-color); }
